@@ -14,6 +14,7 @@ import org.apache.lucene.search.QueryVisitor;
 import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.Weight;
+import org.opensearch.knn.index.query.KNNScorer;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -22,7 +23,8 @@ import java.util.Objects;
 import static org.apache.lucene.search.DocIdSetIterator.NO_MORE_DOCS;
 
 /**
- * This is the same as {@link org.apache.lucene.search.AbstractKnnVectorQuery.DocAndScoreQuery}
+ * This is the same as
+ * {@link org.apache.lucene.search.AbstractKnnVectorQuery.DocAndScoreQuery}
  */
 final class DocAndScoreQuery extends Query {
 
@@ -31,13 +33,16 @@ final class DocAndScoreQuery extends Query {
     private final float[] scores;
     private final int[] segmentStarts;
     private final Object contextIdentity;
+    private final KNNWeight knnWeight;
 
-    public DocAndScoreQuery(int k, int[] docs, float[] scores, int[] segmentStarts, Object contextIdentity) {
+    public DocAndScoreQuery(int k, int[] docs, float[] scores, int[] segmentStarts, Object contextIdentity,
+            KNNWeight knnWeight) {
         this.k = k;
         this.docs = docs;
         this.scores = scores;
         this.segmentStarts = segmentStarts;
         this.contextIdentity = contextIdentity;
+        this.knnWeight = knnWeight;
     }
 
     @Override
@@ -53,7 +58,19 @@ final class DocAndScoreQuery extends Query {
                 if (found < 0) {
                     return Explanation.noMatch("not in top " + k);
                 }
-                return Explanation.match(scores[found] * boost, "within top " + k);
+                float score = 0;
+                try {
+                    final Scorer scorer = scorer(context);
+                    assert scorer != null;
+                    int resDoc = scorer.iterator().advance(doc);
+                    if (resDoc == doc) {
+                        score = scorer.score();
+                    }
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+
+                return knnWeight.explain(context, doc, score);
             }
 
             @Override
@@ -130,7 +147,8 @@ final class DocAndScoreQuery extends Query {
                     }
 
                     /**
-                     * move the implementation of docID() into a differently-named method so we can call it
+                     * move the implementation of docID() into a differently-named method so we can
+                     * call it
                      * from DocIDSetIterator.docID() even though this class is anonymous
                      *
                      * @return the current docid
@@ -175,8 +193,8 @@ final class DocAndScoreQuery extends Query {
             return false;
         }
         return contextIdentity == ((DocAndScoreQuery) obj).contextIdentity
-            && Arrays.equals(docs, ((DocAndScoreQuery) obj).docs)
-            && Arrays.equals(scores, ((DocAndScoreQuery) obj).scores);
+                && Arrays.equals(docs, ((DocAndScoreQuery) obj).docs)
+                && Arrays.equals(scores, ((DocAndScoreQuery) obj).scores);
     }
 
     @Override
