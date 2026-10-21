@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Raise `ef_search` to at least `k` for Faiss HNSW queries when memory-optimized search is off, so queries with `k` larger than `ef_search` no longer explore only `ef_search` candidates [#3705](https://github.com/opensearch-project/k-NN/issues/3705)
 * Fix model ids that can't be deleted or trained again after restoring a model index snapshot taken while models were being trained or deleted [#3664](https://github.com/opensearch-project/k-NN/pull/3664)
 * Reject the deprecated nmslib engine for new indices when it is set with the top-level `engine` mapping parameter and no `method` block [#3734](https://github.com/opensearch-project/k-NN/issues/3734)
+* Fix derived source returning a placeholder instead of the vector when `_source` includes or excludes a parent object of a `knn_vector` field [#3640](https://github.com/opensearch-project/k-NN/pull/3640)
 
 ### Refactoring
 
