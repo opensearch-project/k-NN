@@ -33,16 +33,22 @@ final class DocAndScoreQuery extends Query {
     private final float[] scores;
     private final int[] segmentStarts;
     private final Object contextIdentity;
-    private final KNNWeight knnWeight;
+    private final QueryUtils.ScoreExplainer scoreExplainer;
 
-    public DocAndScoreQuery(int k, int[] docs, float[] scores, int[] segmentStarts, Object contextIdentity,
-            KNNWeight knnWeight) {
+    public DocAndScoreQuery(
+        int k,
+        int[] docs,
+        float[] scores,
+        int[] segmentStarts,
+        Object contextIdentity,
+        QueryUtils.ScoreExplainer scoreExplainer
+    ) {
         this.k = k;
         this.docs = docs;
         this.scores = scores;
         this.segmentStarts = segmentStarts;
         this.contextIdentity = contextIdentity;
-        this.knnWeight = knnWeight;
+        this.scoreExplainer = scoreExplainer;
     }
 
     @Override
@@ -70,7 +76,7 @@ final class DocAndScoreQuery extends Query {
                     throw new RuntimeException(e);
                 }
 
-                return knnWeight.explain(context, doc, score);
+                return scoreExplainer.explain(context, doc, score);
             }
 
             @Override
