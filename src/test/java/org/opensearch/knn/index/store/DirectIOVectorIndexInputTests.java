@@ -5,6 +5,9 @@
 
 package org.opensearch.knn.index.store;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat;
 import org.apache.lucene.codecs.lucene95.HasIndexSlice;
@@ -25,10 +28,21 @@ import org.apache.lucene.store.IndexOutput;
 import org.apache.lucene.store.NIOFSDirectory;
 import org.apache.lucene.tests.util.TestUtil;
 import org.apache.lucene.util.IOFunction;
+import org.mockito.MockedStatic;
+import org.opensearch.common.CheckedRunnable;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.knn.KNNTestCase;
+import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
+import org.opensearch.knn.index.codec.scorer.PrefetchHelper;
 import org.opensearch.knn.index.store.DirectIOTestUtils.Behaviour;
 import org.opensearch.knn.index.store.DirectIOTestUtils.NamedRead;
+import org.opensearch.knn.index.store.DirectIOTestUtils.PrefetchRecordingDirectory;
+import org.opensearch.knn.index.store.DirectIOTestUtils.Read;
 import org.opensearch.knn.index.store.DirectIOTestUtils.TestChannels;
+import org.opensearch.test.MockLogAppender;
+import org.opensearch.threadpool.TestThreadPool;
+import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.threadpool.ThreadPoolStats;
 
 import java.io.EOFException;
 import java.io.IOException;
@@ -42,8 +56,11 @@ import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.mockito.Mockito.mockStatic;
+import static org.opensearch.knn.common.KNNConstants.DIRECT_IO_READ_THREAD_POOL;
 import static org.opensearch.knn.index.store.DirectIOTestUtils.INDEX_UUID;
 import static org.opensearch.knn.index.store.DirectIOTestUtils.SQ_VEC_NAME;
 import static org.opensearch.knn.index.store.DirectIOTestUtils.VEC_NAME;
@@ -60,6 +77,11 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
     private Path shardPath;
     private final AtomicBoolean on = new AtomicBoolean(true);
     private TestChannels channels;
+    private ThreadPool threadPool;
+    // Set by every staged-read test: when it ends, no error line was logged and its file was not marked failed.
+    private MockLogAppender poolLog;
+    private final AtomicInteger poolErrors = new AtomicInteger();
+    private boolean failureExpected;
 
     @Override
     public void setUp() throws Exception {
@@ -72,6 +94,22 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
         DirectIOTestUtils.assumeDirectIOSupported();
     }
 
+    @Override
+    public void tearDown() throws Exception {
+        try {
+            channels.releasePoolReads();
+            if (poolLog != null) {
+                poolLog.close();
+            }
+            if (threadPool != null) {
+                assertTrue(ThreadPool.terminate(threadPool, 30, TimeUnit.SECONDS));
+            }
+            assertTrue("no error line from a staged read", failureExpected || poolErrors.get() == 0);
+        } finally {
+            super.tearDown();
+        }
+    }
+
     /** A Direct I/O input over a fresh file, with a counting channel under it, and the reference input beside it. */
     private final class Fixture implements AutoCloseable {
         private final Directory in;
@@ -82,8 +120,12 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
         private final int readsAtInitialize;
 
         private Fixture() throws IOException {
+            this(FILE_PAYLOAD_BYTES);
+        }
+
+        private Fixture(final int payloadBytes) throws IOException {
             in = DirectIOTestUtils.fsDirectory(shardPath);
-            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, FILE_PAYLOAD_BYTES);
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, payloadBytes);
             directory = DirectIOTestUtils.directory(in, on::get, channels);
             file = directory.openInput(VEC_NAME, IOContext.DEFAULT);
             directIO = file.clone();
@@ -97,8 +139,20 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
             return DirectIOVectorIndexInputTests.this.blockSize();
         }
 
+        // A fresh clone misses every window, so it reads the channel unless the file was marked failed.
+        private void assertNotFailed() throws IOException {
+            on.set(true);
+            final IndexInput probe = file.clone();
+            final int before = channels.reads();
+            probe.readByte();
+            assertEquals("the file was not marked failed", before + 1, channels.reads());
+        }
+
         @Override
         public void close() throws IOException {
+            if (poolLog != null && failureExpected == false) {
+                assertNotFailed();
+            }
             reference.close();
             file.close();
             in.close();
@@ -688,6 +742,97 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
         }
     }
 
+    public void testASparseDocumentReadsAtMostOneWindowFromTheDevice() throws Exception {
+        countErrorLines();
+        final int maxDoc = 65_536;
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath)) {
+            final IndexWriterConfig config = new IndexWriterConfig().setCodec(
+                TestUtil.alwaysKnnVectorsFormat(new Lucene99HnswVectorsFormat())
+            ).setUseCompoundFile(false).setMergePolicy(NoMergePolicy.INSTANCE);
+            try (IndexWriter writer = new IndexWriter(in, config)) {
+                for (int doc = 0; doc < maxDoc; doc++) {
+                    final Document document = new Document();
+                    if (doc % 7 == 0 || doc % 7 == 3) {
+                        document.add(new KnnFloatVectorField("vector", new float[] { doc, -doc }, VectorSimilarityFunction.EUCLIDEAN));
+                    }
+                    writer.addDocument(document);
+                }
+                writer.commit();
+            }
+            final KNNDirectIODirectory directory = DirectIOTestUtils.directory(in, on::get, channels);
+            try (
+                DirectoryReader directIOReader = DirectoryReader.open(directory);
+                Directory niofs = new NIOFSDirectory(shardPath);
+                DirectoryReader niofsReader = DirectoryReader.open(niofs)
+            ) {
+                assertEquals(1, directIOReader.leaves().size());
+                final FloatVectorValues directIOValues = directIOReader.leaves().get(0).reader().getFloatVectorValues("vector");
+                assertTrue(((HasIndexSlice) directIOValues).getSlice() instanceof DirectIOVectorIndexInput);
+                final FloatVectorValues niofsValues = niofsReader.leaves().get(0).reader().getFloatVectorValues("vector");
+                final long bytesBefore = channels.readBytes();
+                final List<String> directIODocs = docAndVectorInTurn(directIOValues);
+                final long bytes = channels.readBytes() - bytesBefore;
+                assertEquals(docAndVectorInTurn(niofsValues), directIODocs);
+                assertTrue("device bytes per document " + bytes / directIODocs.size(), bytes <= 8_200L * directIODocs.size());
+                final long vectorData = ((HasIndexSlice) directIOValues).getSlice().length();
+                assertTrue("about the vector data and the bitmap once, read " + bytes, bytes > 0 && bytes <= vectorData + 5 * 8192);
+                // A fresh clone misses every window, so it reads the channel unless the file was marked failed.
+                final int readsBefore = channels.reads();
+                final IndexInput probe = ((HasIndexSlice) directIOValues).getSlice().clone();
+                probe.seek(0);
+                probe.readByte();
+                assertEquals("the file was not marked failed", readsBefore + 1, channels.reads());
+            }
+        }
+    }
+
+    // Each target lies in the next long of the bitmap, as a filter's documents do, and each vector is read before the
+    // iterator moves on.
+    private static List<String> docAndVectorInTurn(final FloatVectorValues values) throws IOException {
+        final List<String> result = new ArrayList<>();
+        final KnnVectorValues.DocIndexIterator iterator = values.iterator();
+        for (int doc = iterator.advance(0); doc != DocIdSetIterator.NO_MORE_DOCS; doc = iterator.advance(doc + Long.SIZE)) {
+            result.add(doc + " " + Arrays.toString(values.vectorValue(iterator.index())));
+        }
+        return result;
+    }
+
+    public void testTwoInputsReadInTurnReadEachVectorFromTheDeviceOnce() throws IOException {
+        final int vectorBytes = 3_072;
+        final int vectors = 2_048;
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath); Directory niofs = new NIOFSDirectory(shardPath)) {
+            DirectIOTestUtils.writeCodecFileSeededByName(in, VEC_NAME, vectors * vectorBytes);
+            DirectIOTestUtils.writeCodecFileSeededByName(in, SQ_VEC_NAME, vectors * vectorBytes);
+            final KNNDirectIODirectory directory = DirectIOTestUtils.directory(in, on::get, channels);
+            try (
+                IndexInput first = directory.openInput(VEC_NAME, IOContext.DEFAULT);
+                IndexInput second = directory.openInput(SQ_VEC_NAME, IOContext.DEFAULT);
+                IndexInput firstReference = niofs.openInput(VEC_NAME, IOContext.DEFAULT);
+                IndexInput secondReference = niofs.openInput(SQ_VEC_NAME, IOContext.DEFAULT)
+            ) {
+                final IndexInput[] inputs = { first.clone(), second.clone() };
+                final IndexInput[] references = { firstReference, secondReference };
+                assertTrue(inputs[0] instanceof DirectIOVectorIndexInput && inputs[1] instanceof DirectIOVectorIndexInput);
+                final long header = CodecUtil.indexHeaderLength(DirectIOTestUtils.CODEC_NAME, "0");
+                final byte[] read = new byte[vectorBytes];
+                final byte[] expected = new byte[vectorBytes];
+                final long bytesBefore = channels.readBytes();
+                for (int vector = 0; vector < vectors; vector++) {
+                    for (int i = 0; i < inputs.length; i++) {
+                        inputs[i].seek(header + (long) vector * vectorBytes);
+                        inputs[i].readBytes(read, 0, vectorBytes);
+                        references[i].seek(header + (long) vector * vectorBytes);
+                        references[i].readBytes(expected, 0, vectorBytes);
+                        assertArrayEquals("vector " + vector + " of input " + i, expected, read);
+                    }
+                }
+                final long bytes = channels.readBytes() - bytesBefore;
+                assertTrue("device bytes per vector " + bytes / (2 * vectors), bytes <= 3_080L * 2 * vectors);
+                assertTrue("every vector byte came from the device", bytes >= (long) vectorBytes * 2 * vectors);
+            }
+        }
+    }
+
     public void testEachThreadReadsThroughItsOwnWindow() throws Exception {
         try (Fixture fixture = new Fixture(); Directory niofs = new NIOFSDirectory(shardPath)) {
             final IndexInput other = fixture.file.clone();
@@ -782,6 +927,664 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
                     assertArrayEquals("vector " + ord + " with the index off", fromReference, fromDirectIO);
                 }
             }
+        }
+    }
+
+    private void startPool(final int size, final int queue) throws IllegalAccessException {
+        final Settings settings = Settings.builder()
+            .put("thread_pool." + DIRECT_IO_READ_THREAD_POOL + ".size", size)
+            .put("thread_pool." + DIRECT_IO_READ_THREAD_POOL + ".queue_size", queue)
+            .build();
+        threadPool = new TestThreadPool(getTestName(), settings, DirectIOPrefetchExecutor.builder(settings));
+        DirectIOPrefetchExecutor.initialize(threadPool);
+        countErrorLines();
+    }
+
+    // One appender per test: a second one on the same logger counted nothing.
+    private void countErrorLines() throws IllegalAccessException {
+        poolLog = MockLogAppender.createForLoggers(LogManager.getLogger(DirectIOVectorIndexInput.class));
+        poolLog.addExpectation(new MockLogAppender.LoggingExpectation() {
+            @Override
+            public void match(final LogEvent event) {
+                if (event.getLevel() == Level.ERROR) {
+                    poolErrors.incrementAndGet();
+                }
+            }
+
+            @Override
+            public void assertMatched() {}
+        });
+    }
+
+    // Runs reads on another thread and fails, rather than hangs, when they do not end while a pool read is held.
+    private void readOnAnotherThread(final String waitedFor, final CheckedRunnable<Exception> reads, final Runnable whileReading)
+        throws Exception {
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final Thread reader = new Thread(() -> {
+            try {
+                reads.run();
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        try {
+            reader.start();
+            whileReading.run();
+            // Shorter than the test channel's hold, so a reader that waits fails here while the read is still held.
+            reader.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(waitedFor, reader.isAlive());
+        } finally {
+            channels.releasePoolReads();
+            reader.join(TimeUnit.SECONDS.toMillis(30));
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+    }
+
+    // CompletableFuture parks on an internal object, so a thread waiting for a pool read is found by its stack.
+    private static boolean waitsForAPoolRead(final Thread thread) {
+        return thread.getState() == Thread.State.WAITING
+            && Arrays.stream(thread.getStackTrace())
+                .anyMatch(frame -> frame.getClassName().equals(PrefetchRangeTask.class.getName()) && frame.getMethodName().equals("get"));
+    }
+
+    // Every range given to the pool has run once this returns, so its channel reads can be counted.
+    private void drainPool() {
+        assertTrue(ThreadPool.terminate(threadPool, 30, TimeUnit.SECONDS));
+    }
+
+    private long rejected() {
+        for (final ThreadPoolStats.Stats stats : threadPool.stats()) {
+            if (stats.getName().equals(DIRECT_IO_READ_THREAD_POOL)) {
+                return stats.getRejected();
+            }
+        }
+        throw new AssertionError("no " + DIRECT_IO_READ_THREAD_POOL + " pool");
+    }
+
+    private static long[] groups(final int count, final long spacing, final long first) {
+        final long[] starts = new long[count];
+        for (int i = 0; i < count; i++) {
+            starts[i] = first + i * spacing;
+        }
+        return starts;
+    }
+
+    private static void hint(final IndexInput input, final long[] starts, final int length) throws IOException {
+        for (final long start : starts) {
+            input.prefetch(start, length);
+        }
+    }
+
+    private static void assertReadsAs(final IndexInput input, final IndexInput reference, final long position, final int length)
+        throws IOException {
+        final byte[] read = new byte[length];
+        final byte[] expected = new byte[length];
+        input.seek(position);
+        input.readBytes(read, 0, length);
+        reference.seek(position);
+        reference.readBytes(expected, 0, length);
+        assertArrayEquals("the bytes at " + position, expected, read);
+        final int[] ints = new int[length / Integer.BYTES];
+        final int[] expectedInts = new int[ints.length];
+        input.seek(position);
+        input.readInts(ints, 0, ints.length);
+        reference.seek(position);
+        reference.readInts(expectedInts, 0, ints.length);
+        assertArrayEquals("the ints at " + position, expectedInts, ints);
+    }
+
+    private int errorLines(final CheckedRunnable<Exception> run) throws Exception {
+        if (poolLog == null) {
+            countErrorLines();
+        }
+        final int before = poolErrors.get();
+        run.run();
+        return poolErrors.get() - before;
+    }
+
+    /** An input built over its own {@link DirectIOFile}, so a test can see the file's failed mark. */
+    private final class Staged implements AutoCloseable {
+        private final Directory in;
+        private final IndexInput original;
+        private final IndexInput reference;
+        private final DirectIOFile file;
+        private final DirectIOVectorIndexInput input;
+
+        private Staged(final int payloadBytes) throws IOException {
+            in = DirectIOTestUtils.fsDirectory(shardPath);
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, payloadBytes);
+            original = in.openInput(VEC_NAME, IOContext.DEFAULT);
+            reference = in.openInput(VEC_NAME, IOContext.DEFAULT);
+            file = DirectIOFile.open(shardPath.resolve(VEC_NAME), original.length(), original, channels);
+            assertNotNull(file);
+            input = new DirectIOVectorIndexInput("staged", file, original, 0, original.length(), false, 0);
+        }
+
+        @Override
+        public void close() throws IOException {
+            file.close();
+            original.close();
+            reference.close();
+            in.close();
+        }
+    }
+
+    public void testABatchReadsEachGroupFromTheDeviceOnceAndAsNIOFS() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final IndexInput other = fixture.file.clone();
+            final long[] starts = groups(8, 64 * 1024, 100);
+            final int readsBefore = channels.reads();
+            hint(fixture.directIO, starts, 16_000);
+            // An open Direct I/O input stays one, so switching the index off does not touch the batch.
+            on.set(false);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals(starts.length - 1, channels.poolReads()));
+            assertReadsAsReference(other, fixture.reference, 1_000_000);
+            for (int i = 1; i < starts.length; i++) {
+                assertReadsAs(fixture.directIO, fixture.reference, starts[i], 16_000);
+            }
+            drainPool();
+            assertEquals("each group and the other input's read, once", readsBefore + starts.length + 1, channels.reads());
+            assertEquals(starts.length - 1, channels.poolReads());
+        }
+    }
+
+    public void testAnUnreadHintReadsNothing() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final long[] starts = groups(8, 64 * 1024, 100);
+            final int readsBefore = channels.reads();
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals(starts.length - 1, channels.poolReads()));
+            hint(fixture.directIO, groups(4, 64 * 1024, 600_100), 16_000);
+            drainPool();
+            assertEquals("the read batch and nothing for the unread one", readsBefore + starts.length, channels.reads());
+        }
+    }
+
+    public void testAReadOutsideTheHintsDropsThem() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final long[] starts = groups(4, 64 * 1024, 65_636);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals("the same hints stage on the pool", starts.length - 1, channels.poolReads()));
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAsReference(fixture.directIO, fixture.reference, 0);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[1], 16_000);
+            drainPool();
+            assertEquals("no pool read for the dropped hints", starts.length - 1, channels.poolReads());
+        }
+    }
+
+    public void testANewBatchCancelsTheLastBatchesQueuedReads() throws Exception {
+        startPool(1, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            channels.holdPoolReads();
+            final long[] starts = groups(4, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            channels.awaitHeldPoolReads(1);
+            fixture.directIO.prefetch(600_000, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, 600_000, 16_000);
+            channels.releasePoolReads();
+            drainPool();
+            assertEquals("only the read the pool had started", 1, channels.poolReads());
+        }
+    }
+
+    public void testAfterARejectionTheRestOfTheBatchReadsOnTheSpot() throws Exception {
+        startPool(1, 1);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            channels.holdPoolReads();
+            final long[] starts = groups(5, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            channels.awaitHeldPoolReads(1);
+            assertEquals("one rejection for the batch", 1, rejected());
+            channels.releasePoolReads();
+            for (int i = 1; i < starts.length; i++) {
+                assertReadsAs(fixture.directIO, fixture.reference, starts[i], 16_000);
+            }
+            assertEquals(1, rejected());
+            assertTrue("the batch staged on the pool before the rejection", channels.poolReads() >= 1);
+
+            // A shut-down pool rejects the same way, and the whole batch reads on the spot.
+            drainPool();
+            final int poolReads = channels.poolReads();
+            final long[] next = groups(3, 64 * 1024, 600_100);
+            hint(fixture.directIO, next, 16_000);
+            for (final long start : next) {
+                assertReadsAs(fixture.directIO, fixture.reference, start, 16_000);
+            }
+            assertEquals(poolReads, channels.poolReads());
+        }
+    }
+
+    public void testAPoolReadThatThrowsFallsBackAndMarksTheFileOnce() throws Exception {
+        assertAFailedPoolReadFallsBack(Behaviour.THROW);
+    }
+
+    public void testAShortPoolReadFallsBackAndMarksTheFileOnce() throws Exception {
+        assertAFailedPoolReadFallsBack(Behaviour.SHORT);
+    }
+
+    private void assertAFailedPoolReadFallsBack(final Behaviour behaviour) throws Exception {
+        failureExpected = true;
+        startPool(4, 256);
+        try (Staged staged = new Staged(1 << 20)) {
+            channels.behaveOnPoolThreads(behaviour);
+            final long[] starts = groups(4, 64 * 1024, 200);
+            final int errors = errorLines(() -> {
+                hint(staged.input, starts, 16_000);
+                assertReadsAs(staged.input, staged.reference, starts[0], 16_000);
+                assertBusy(() -> assertEquals(starts.length - 1, channels.poolReads()));
+                for (int i = 1; i < starts.length; i++) {
+                    assertReadsAs(staged.input, staged.reference, starts[i], 16_000);
+                }
+            });
+            assertEquals("one error line for the file", 1, errors);
+            assertTrue(staged.file.hasFailed());
+        }
+    }
+
+    public void testClosingWithPoolReadsRunningAndQueuedMarksAndLogsNothing() throws Exception {
+        startPool(1, 256);
+        try (Staged staged = new Staged(1 << 20)) {
+            channels.holdPoolReads();
+            final long[] starts = groups(3, 64 * 1024, 100);
+            hint(staged.input, starts, 16_000);
+            assertReadsAs(staged.input, staged.reference, starts[0], 16_000);
+            channels.awaitHeldPoolReads(1);
+            final int errors = errorLines(() -> {
+                staged.input.close();
+                staged.file.close();
+                channels.releasePoolReads();
+                drainPool();
+            });
+            assertEquals(0, errors);
+            assertFalse("a close is not a failure", staged.file.hasFailed());
+            assertEquals("only the running read", 1, channels.poolReads());
+        }
+    }
+
+    public void testAReadWithTheInterruptFlagSetStagesNothing() throws Exception {
+        // The interrupted read closes the channel, as in testAnInterruptedReaderFallsBackAndTheChannelStaysFailed.
+        failureExpected = true;
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final long[] starts = groups(3, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals(2, channels.poolReads()));
+
+            final long[] next = groups(3, 64 * 1024, 400_100);
+            final byte[] expected = new byte[16_000];
+            fixture.reference.seek(next[0]);
+            fixture.reference.readBytes(expected, 0, expected.length);
+            final byte[] read = new byte[expected.length];
+            hint(fixture.directIO, next, 16_000);
+            try {
+                Thread.currentThread().interrupt();
+                fixture.directIO.seek(next[0]);
+                fixture.directIO.readBytes(read, 0, read.length);
+            } finally {
+                Thread.interrupted();
+            }
+            assertArrayEquals(expected, read);
+            drainPool();
+            assertEquals("nothing staged for the interrupted batch", 2, channels.poolReads());
+        }
+    }
+
+    public void testAFailedFilePassesTheHintToTheOriginalInputAndDropsItsQueuedRanges() throws Exception {
+        failureExpected = true;
+        startPool(1, 256);
+        try (Directory bottom = DirectIOTestUtils.fsDirectory(shardPath)) {
+            DirectIOTestUtils.writeCodecFile(bottom, VEC_NAME, FILE_PAYLOAD_BYTES);
+            final PrefetchRecordingDirectory recording = new PrefetchRecordingDirectory(bottom);
+            final KNNDirectIODirectory directory = DirectIOTestUtils.directory(recording, on::get, channels);
+            try (
+                IndexInput file = directory.openInput(VEC_NAME, IOContext.DEFAULT);
+                IndexInput reference = bottom.openInput(VEC_NAME, IOContext.DEFAULT)
+            ) {
+                final IndexInput directIO = file.clone();
+                assertTrue(directIO instanceof DirectIOVectorIndexInput);
+                channels.holdPoolReads();
+                hint(directIO, new long[] { 0, 16_384, 32_768 }, 4096);
+                assertReadsAsReference(directIO, reference, 0);
+                channels.awaitHeldPoolReads(1);
+                channels.behave(Behaviour.THROW);
+                assertReadsAsReference(directIO, reference, 50_000);
+                final int reads = channels.reads();
+                final int prefetches = recording.recorder().prefetches();
+                directIO.prefetch(16_384, 4096);
+                assertEquals(prefetches + 1, recording.recorder().prefetches());
+                assertReadsAsReference(directIO, reference, 16_384);
+                channels.releasePoolReads();
+                drainPool();
+                assertEquals("the queued range was dropped", reads, channels.reads());
+                assertEquals(1, channels.poolReads());
+            }
+        }
+    }
+
+    public void testABitmapHintOnAnotherSliceLeavesTheVectorBatchAlone() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final IndexInput bitmap = fixture.file.slice("bitmap", 900_007, 8192);
+            final IndexInput bitmapReference = fixture.reference.slice("bitmap", 900_007, 8192);
+            final long[] starts = groups(4, 64 * 1024, 100);
+            final int readsBefore = channels.reads();
+            hint(fixture.directIO, starts, 16_000);
+            bitmap.prefetch(0, 1);
+            assertEquals(bitmapReference.readLong(), bitmap.readLong());
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals(starts.length - 1, channels.poolReads()));
+            for (int i = 1; i < starts.length; i++) {
+                assertReadsAs(fixture.directIO, fixture.reference, starts[i], 16_000);
+            }
+            drainPool();
+            assertEquals("the bitmap, the first group and the pool's groups", readsBefore + 1 + starts.length, channels.reads());
+        }
+    }
+
+    public void testSlicesAtOddOffsetsReadStagedBytesAndClonesStartWithNoHints() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final IndexInput slice = fixture.file.slice("odd", 4_099, 900_000);
+            final IndexInput reference = fixture.reference.slice("odd", 4_099, 900_000);
+            final long[] starts = groups(4, 64 * 1024, 7);
+            hint(slice, starts, 16_000);
+            assertReadsAs(slice, reference, starts[0], 16_000);
+            assertBusy(() -> assertEquals(starts.length - 1, channels.poolReads()));
+            for (final long start : starts) {
+                assertReadsAs(slice, reference, start, 16_000);
+            }
+            hint(slice, groups(2, 64 * 1024, 300_007), 16_000);
+            final IndexInput clone = slice.clone();
+            assertReadsAsReference(clone, reference, 300_007);
+            drainPool();
+            assertEquals("the clone's read submitted nothing", starts.length - 1, channels.poolReads());
+        }
+    }
+
+    public void testAHintPastTheLimitHoldsNothingAndABatchStagesOnlyItsFirst2MiB() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(3 << 20)) {
+            final int block = fixture.blockSize();
+            fixture.directIO.prefetch(8L * block + 1, 128 * 1024 + block);
+            assertReadsAsReference(fixture.directIO, fixture.reference, 8L * block);
+            final List<Read> reads = channels.last().reads();
+            assertEquals("a hint past the limit is read at the input's buffer size", 2 * block, reads.get(reads.size() - 1).length());
+            fixture.directIO.prefetch(64L * block + 1, 128 * 1024);
+            assertReadsAsReference(fixture.directIO, fixture.reference, 64L * block + 1);
+            assertEquals("a hint on the limit is held", 128 * 1024 + block, channels.last().reads().get(reads.size()).length());
+
+            final long[] starts = groups(20, 128 * 1024, 0);
+            hint(fixture.directIO, starts, 128 * 1024);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 128 * 1024);
+            // The first 16 groups fill 2 MiB, and the first of them is read on the spot.
+            assertBusy(() -> assertEquals(15, channels.poolReads()));
+            for (final long start : starts) {
+                assertReadsAs(fixture.directIO, fixture.reference, start, 128 * 1024);
+            }
+            drainPool();
+            assertEquals(15, channels.poolReads());
+        }
+    }
+
+    public void testFourBatchesInTurnEachStageTheirLaterGroups() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(2 << 20)) {
+            final long[] starts = groups(10, 128 * 1024, 0);
+            for (int batch = 1; batch <= 4; batch++) {
+                hint(fixture.directIO, starts, 128 * 1024);
+                assertReadsAs(fixture.directIO, fixture.reference, starts[0], 128 * 1024);
+                final int expected = batch * (starts.length - 1);
+                assertBusy(() -> assertEquals(expected, channels.poolReads()));
+                for (int i = 1; i < starts.length; i++) {
+                    assertReadsAs(fixture.directIO, fixture.reference, starts[i], 128 * 1024);
+                }
+            }
+            drainPool();
+            assertEquals(4 * (starts.length - 1), channels.poolReads());
+        }
+    }
+
+    public void testAOneByteHintReadsTheInputsBufferSize() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final int block = fixture.blockSize();
+            final int readsBefore = channels.reads();
+            fixture.directIO.prefetch(5_000, 1);
+            fixture.directIO.prefetch(600_000, 16_000);
+            fixture.directIO.seek(5_000);
+            fixture.reference.seek(5_000);
+            assertEquals(fixture.reference.readByte(), fixture.directIO.readByte());
+            drainPool();
+            assertEquals("the batch's other hint staged on the pool", 1, channels.poolReads());
+            final List<Read> reads = channels.last().reads().stream().filter(read -> read.poolThread() == false).toList();
+            assertEquals(readsBefore + 1, reads.size());
+            assertEquals(new Read(5_000 - 5_000 % block, 2 * block, false), reads.get(reads.size() - 1));
+        }
+    }
+
+    public void testA128KiBFirstGroupIsOneChannelRead() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final int block = fixture.blockSize();
+            final int readsBefore = channels.reads();
+            fixture.directIO.prefetch(8L * block, 128 * 1024);
+            hint(fixture.directIO, groups(3, 128 * 1024, 512 * 1024), 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, 8L * block, 128 * 1024);
+            drainPool();
+            final List<Read> searchReads = channels.last()
+                .reads()
+                .subList(readsBefore, channels.reads())
+                .stream()
+                .filter(read -> read.poolThread() == false)
+                .toList();
+            assertEquals(List.of(new Read(8L * block, 128 * 1024, false)), searchReads);
+            assertEquals("the other groups staged on the pool", 3, channels.poolReads());
+        }
+    }
+
+    public void testARunOfBatchesAgainstAHeldPoolWaitsForNoReadItDidNotStart() throws Exception {
+        startPool(1, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            channels.holdPoolReads();
+            final long[] starts = groups(4, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            channels.awaitHeldPoolReads(1);
+            readOnAnotherThread("the reads waited on the held pool read", () -> {
+                assertReadsAs(fixture.directIO, fixture.reference, starts[2], 16_000);
+                assertReadsAs(fixture.directIO, fixture.reference, starts[3], 16_000);
+                for (int batch = 0; batch < 5; batch++) {
+                    final long[] next = groups(4, 64 * 1024, 400_100);
+                    hint(fixture.directIO, next, 16_000);
+                    for (final long start : next) {
+                        assertReadsAs(fixture.directIO, fixture.reference, start, 16_000);
+                    }
+                }
+            }, () -> {});
+            drainPool();
+            assertEquals("only the read the pool had started", 1, channels.poolReads());
+        }
+    }
+
+    public void testAPrefetchRangeTaskServesThePoolThreadsBytes() throws Exception {
+        startPool(1, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            channels.holdTheNextSearchReadUntilAPoolRead();
+            final long[] starts = groups(3, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            for (final long start : starts) {
+                assertReadsAs(fixture.directIO, fixture.reference, start, 16_000);
+            }
+            drainPool();
+            assertTrue("the second group came from the pool", channels.poolReads() >= 1);
+        }
+    }
+
+    public void testWithPrefetchOffNoHintArrivesAndNothingStages() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20); MockedStatic<KNNFeatureFlags> flags = mockStatic(KNNFeatureFlags.class)) {
+            final int[] ords = { 0, 100, 200, 300 };
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(false);
+            PrefetchHelper.prefetch(fixture.directIO, 100, 3_072, ords, ords.length);
+            assertReadsAs(fixture.directIO, fixture.reference, 100, 3_072);
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            PrefetchHelper.prefetch(fixture.directIO, 100, 3_072, ords, ords.length);
+            assertReadsAs(fixture.directIO, fixture.reference, 100, 3_072);
+            drainPool();
+            assertEquals("only the batch hinted with prefetch on", ords.length - 1, channels.poolReads());
+        }
+    }
+
+    public void testAHintOutsideTheInputThrowsAndTheNextReadIsCorrect() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final IndexInput input = fixture.directIO;
+            final long length = input.length();
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetch(-1, 2));
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetch(length - 1, 2));
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetch(Long.MAX_VALUE - 1, 2));
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetch(0, Long.MAX_VALUE));
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetch(0, Long.MIN_VALUE));
+            input.prefetch(length, 0);
+            assertReadsAsReference(input, fixture.reference, 0);
+            assertReadsAsReference(input, fixture.reference, length - 64);
+            final long[] starts = groups(4, 64 * 1024, 100);
+            hint(input, starts, 16_000);
+            assertReadsAs(input, fixture.reference, starts[0], 16_000);
+            drainPool();
+            assertEquals("only the valid batch staged", starts.length - 1, channels.poolReads());
+        }
+    }
+
+    public void testAReaderInterruptedWhileWaitingOnAPoolReadKeepsTheFlagAndDropsTheBatch() throws Exception {
+        // The interrupted read closes the channel, as in testAnInterruptedReaderFallsBackAndTheChannelStaysFailed.
+        failureExpected = true;
+        startPool(1, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            channels.holdPoolReads();
+            final long[] starts = groups(4, 64 * 1024, 100);
+            hint(fixture.directIO, starts, 16_000);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 16_000);
+            channels.awaitHeldPoolReads(1);
+            final byte[] expected = new byte[16_000];
+            fixture.reference.seek(starts[1]);
+            fixture.reference.readBytes(expected, 0, expected.length);
+            final byte[] read = new byte[expected.length];
+            final AtomicBoolean interrupted = new AtomicBoolean();
+            final AtomicReference<Thread> reader = new AtomicReference<>();
+            readOnAnotherThread("the interrupted reader kept waiting on the held pool read", () -> {
+                reader.set(Thread.currentThread());
+                fixture.directIO.seek(starts[1]);
+                fixture.directIO.readBytes(read, 0, read.length);
+                interrupted.set(Thread.currentThread().isInterrupted());
+            }, () -> {
+                try {
+                    assertBusy(() -> assertTrue(reader.get() != null && waitsForAPoolRead(reader.get())));
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                reader.get().interrupt();
+            });
+            assertArrayEquals(expected, read);
+            assertTrue("the flag is still set after the read", interrupted.get());
+            drainPool();
+            assertEquals("only the held range reached the channel from the pool", 1, channels.poolReads());
+        }
+    }
+
+    public void testARangeRunOnAReadersThreadLeavesBothWindowsToTheirInputs() throws Exception {
+        try (Staged staged = new Staged(1 << 20)) {
+            final DirectIOVectorIndexInput other = staged.input.clone();
+            final int errors = errorLines(() -> {
+                assertReadsAsReference(staged.input, staged.reference, 100_000);
+                assertReadsAsReference(other, staged.reference, 300_000);
+                final int bytes = 2 * staged.file.blockSize();
+                final PrefetchRangeTask range = new PrefetchRangeTask(staged.file, staged.file.alignDown(600_000), bytes);
+                range.run();
+                assertEquals(bytes, range.get().limit());
+                assertReadsAsReference(staged.input, staged.reference, 100_000);
+                assertReadsAsReference(other, staged.reference, 300_000);
+            });
+            assertEquals(0, errors);
+            assertFalse(staged.file.hasFailed());
+        }
+    }
+
+    public void testASecondReadInsideARangeTheFirstReadClaimedDoesNotWaitForIt() throws Exception {
+        try (Staged staged = new Staged(1 << 20)) {
+            final int block = staged.file.blockSize();
+            final long first = 100_000;
+            final int errors = errorLines(() -> {
+                staged.input.prefetch(first, block + 64);
+                assertReadsAsReference(staged.input, staged.reference, first);
+                final int readsBefore = channels.reads();
+                readOnAnotherThread(
+                    "the second read waited on the range the first read claimed",
+                    () -> assertReadsAsReference(staged.input, staged.reference, first + block),
+                    () -> {}
+                );
+                // The other thread's window is empty, so its read goes to the device once.
+                assertEquals("one channel read for the other thread's window", readsBefore + 1, channels.reads());
+            });
+            assertEquals(0, errors);
+            assertFalse(staged.file.hasFailed());
+        }
+    }
+
+    public void testUnalignedHintsAreChargedTheirAlignedSpans() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(5 << 20)) {
+            // Sixteen hints of 128 KiB fill 2 MiB by their lengths, but each aligned span is a block longer.
+            final long[] starts = groups(16, 256 * 1024, 1);
+            hint(fixture.directIO, starts, 128 * 1024);
+            assertReadsAs(fixture.directIO, fixture.reference, starts[0], 128 * 1024);
+            assertBusy(() -> assertEquals(14, channels.poolReads()));
+            for (final long start : starts) {
+                assertReadsAs(fixture.directIO, fixture.reference, start, 128 * 1024);
+            }
+            drainPool();
+            assertEquals("the fifteen hints whose aligned spans fit, less the one read on the spot", 14, channels.poolReads());
+        }
+    }
+
+    public void testAStagedBuffersEdgesReadAsNIOFS() throws Exception {
+        startPool(4, 256);
+        try (Fixture fixture = new Fixture(1 << 20)) {
+            final int block = fixture.blockSize();
+            final IndexInput input = fixture.directIO;
+            final IndexInput reference = fixture.reference;
+            final long length = input.length();
+            final long[] starts = { 100, 200_100, length - 10_000 };
+            hint(input, starts, 10_000);
+            assertReadsAs(input, reference, starts[0], 10_000);
+            assertBusy(() -> assertEquals(2, channels.poolReads()));
+            final long end = (200_100 + 10_000 + block - 1) / block * block;
+            // A value that starts in the staged buffer and ends past it, then a read exactly at its end.
+            input.seek(end - 4);
+            reference.seek(end - 4);
+            assertEquals(reference.readLong(), input.readLong());
+            input.seek(end);
+            reference.seek(end);
+            assertEquals(reference.readInt(), input.readInt());
+            // A staged range whose read ends at the file's end.
+            assertReadsAs(input, reference, length - 10_000, 10_000);
+            input.seek(length - Long.BYTES);
+            reference.seek(length - Long.BYTES);
+            assertEquals(reference.readLong(), input.readLong());
+            drainPool();
+            assertEquals(2, channels.poolReads());
         }
     }
 }
