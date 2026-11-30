@@ -29,9 +29,21 @@ import java.util.function.BiFunction;
 @Log4j2
 public abstract class KNNScoreScript<T> extends ScoreScript {
     /**
-     * How often to check the search's timeout and task cancellation while scoring. Core only checks once per scoring
-     * window (4,096 docs, doubling up to 1,048,576), so without this a cancelled search keeps scoring for up to a full
-     * window. Matches Lucene's {@code ExitableDirectoryReader} interval.
+     * How many docs to score between checks of the search's timeout and task cancellation. Core only checks once per
+     * scoring window (4,096 doc IDs, doubling up to 1,048,576), so without this a cancelled search keeps scoring for up
+     * to a full window.
+     * <p>
+     * 1,000 is the interval Lucene uses for the same purpose: its {@code ExitableDirectoryReader} checks the query
+     * timeout every {@code DOCS_BETWEEN_TIMEOUT_CHECK = 1000} docs while reading numeric, binary and sorted doc values
+     * and vector values
+     * (<a href="https://github.com/apache/lucene/blob/releases/lucene/10.6.0/lucene/core/src/java/org/apache/lucene/index/ExitableDirectoryReader.java#L73">Lucene 10.6.0</a>).
+     * Using the same value keeps this script stopping at the same granularity as those reads.
+     * <p>
+     * It is a trade-off between how late a stop can be and how often the check runs. A stop is late by at most this many
+     * docs of scoring, which at the 0.2 to 1.1 microseconds per doc measured for {@code knn_score} on 384-dimension
+     * vectors is 0.2 to 1.1 ms. Each check reads the search's cached clock and the task's cancelled flag, so it is cheap:
+     * one check per 1,000 docs added 0.7% to 2.9% to an uncancelled search in testing (see the pull request). Other values
+     * were not benchmarked.
      */
     static final int DOCS_BETWEEN_TIMEOUT_CHECK = 1000;
 
