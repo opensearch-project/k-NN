@@ -15,7 +15,8 @@ import org.opensearch.script.ScoreScript;
 import org.opensearch.search.lookup.SearchLookup;
 
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.Map;
@@ -96,27 +97,22 @@ public abstract class KNNScoreScript<T> extends ScoreScript {
         if (timeout == null) {
             return null;
         }
-        final Method check;
+        final MethodHandle check;
         try {
-            check = timeout.getClass().getMethod("checkCancelled");
-            check.setAccessible(true);
-        } catch (NoSuchMethodException | RuntimeException e) {
+            final Method method = timeout.getClass().getMethod("checkCancelled");
+            method.setAccessible(true);
+            check = MethodHandles.lookup().unreflect(method).bindTo(timeout);
+        } catch (NoSuchMethodException | IllegalAccessException | RuntimeException e) {
             log.debug("[KNN] knn_score can't run the search's cancellation check; relying on core's checks", e);
             return null;
         }
         return () -> {
             try {
-                check.invoke(timeout);
-            } catch (InvocationTargetException e) {
-                final Throwable cause = e.getCause();
-                if (cause instanceof RuntimeException) {
-                    throw (RuntimeException) cause;
-                }
-                if (cause instanceof Error) {
-                    throw (Error) cause;
-                }
-                throw new IllegalStateException(cause);
-            } catch (IllegalAccessException e) {
+                check.invoke();
+            } catch (RuntimeException | Error e) {
+                // core's own exception (TimeExceededException or TaskCancelledException)
+                throw e;
+            } catch (Throwable e) {
                 throw new IllegalStateException(e);
             }
         };

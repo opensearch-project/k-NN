@@ -22,6 +22,7 @@ import org.opensearch.search.lookup.LeafSearchLookup;
 import org.opensearch.search.lookup.SearchLookup;
 import org.opensearch.search.query.QueryPhase;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
@@ -204,6 +205,44 @@ public class KNNScoreScriptTimeoutTests extends KNNTestCase {
                 expectThrows(TaskCancelledException.class, check::run);
             }
         }
+    }
+
+    /** Same shape as {@link CoreLikeTimeout}, but {@code checkCancelled()} can throw a checked exception. */
+    private static class CheckedThrowingTimeout implements QueryTimeout {
+        public void checkCancelled() throws Exception {
+            throw new IOException("checked failure from the check");
+        }
+
+        @Override
+        public boolean shouldExit() {
+            throw new AssertionError("knn_score must run checkCancelled()");
+        }
+    }
+
+    public void testSetDocument_whenCheckThrowsError_thenErrorPassesThroughUnchanged() {
+        final Error error = new StackOverflowError("from the check");
+        final KNNScoreScript<Long> script = script(searcherWithTimeout(new CoreLikeTimeout(call -> { throw error; })));
+
+        final Error thrown = expectThrows(Error.class, () -> {
+            for (int doc = 0; doc < INTERVAL; doc++) {
+                script.setDocument(doc);
+            }
+        });
+
+        assertSame("an Error from the check must not be wrapped", error, thrown);
+    }
+
+    public void testSetDocument_whenCheckThrowsCheckedException_thenWrappedInIllegalState() {
+        final KNNScoreScript<Long> script = script(searcherWithTimeout(new CheckedThrowingTimeout()));
+
+        final IllegalStateException thrown = expectThrows(IllegalStateException.class, () -> {
+            for (int doc = 0; doc < INTERVAL; doc++) {
+                script.setDocument(doc);
+            }
+        });
+
+        assertTrue(thrown.getCause() instanceof IOException);
+        assertEquals("checked failure from the check", thrown.getCause().getMessage());
     }
 
     public void testCheckInterval_isOneThousandDocs() {
