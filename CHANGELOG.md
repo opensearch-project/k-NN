@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Enhancements
 * Cache the `knn.feature.prefetch.enabled` feature flag and update it on cluster setting changes, instead of looking up cluster settings on every bulk score call [#3720](https://github.com/opensearch-project/k-NN/pull/3720)
+* Inline the SQ 2-bit and 4-bit search kernels into the bulk scoring loop, selecting the kernel once per call instead of calling it through a function pointer for every batch of records, and prefetch the records of each call before scoring them when the vectors do not fit in the last-level cache, and mask only the final partial chunk in the AVX-512 VNNI, AVX-512BW 4-bit and VPOPCNTDQ kernels [#PR_NUMBER](https://github.com/opensearch-project/k-NN/pull/PR_NUMBER)
 * Add AVX-512 kernels for SQ 2-bit and 4-bit distance computation during indexing [#3667](https://github.com/opensearch-project/k-NN/pull/3667)
 * Add SIMD kernels for SQ 2-bit and 4-bit distance computation during indexing [#3655](https://github.com/opensearch-project/k-NN/pull/3655)
 * Score ADC queries from a precomputed per-query table instead of a per-dimension loop [#3633](https://github.com/opensearch-project/k-NN/pull/3633)

@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
 
 #include "platform_defs.h"
 #include "simd/similarity_function/similarity_function.h"
@@ -47,6 +50,20 @@ namespace knn_jni::simd::similarity_function {
     static inline int32_t luceneSqQueryBytes(const int32_t dimension, const int32_t docBits) {
         const int32_t codeBytes = luceneSqCodeBytes(dimension, docBits);
         return docBits == 1 ? 4 * codeBytes : 2 * codeBytes;
+    }
+
+    // Size of the last-level cache in bytes, read once: the L3 size where sysconf reports it (glibc), else 32 MiB.
+    static inline int64_t sqLastLevelCacheBytes() {
+        static const int64_t bytes = [] {
+#if defined(_SC_LEVEL3_CACHE_SIZE)
+            const long l3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
+            if (l3 > 0) {
+                return static_cast<int64_t>(l3);
+            }
+#endif
+            return static_cast<int64_t>(32) << 20;
+        }();
+        return bytes;
     }
 
     // Lucene's layout: `id` is a slot in the context's vector region(s), oneVectorByteSize apart. Each element is
@@ -88,6 +105,22 @@ namespace knn_jni::simd::similarity_function {
         // Address to prefetch before readDataCorrections of the same vector.
         FORCE_INLINE const void* correctionsAddress(const uint8_t* dataVec, const int32_t /*internalVectorId*/) const {
             return dataVec + binaryCodeBytes;
+        }
+
+        // Bytes of one element: the code, then the correction factors readDataCorrections reads.
+        FORCE_INLINE int32_t recordBytes() const {
+            return binaryCodeBytes + 3 * static_cast<int32_t>(sizeof(float)) + static_cast<int32_t>(sizeof(int32_t));
+        }
+
+        // Whether the bulk loop (scoreLuceneSqMultiBit) should prefetch whole elements before scoring them. That pays
+        // off when the vector region does not fit in the last-level cache, so the random elements of a bulk call come
+        // from DRAM; on cache-resident regions the prefetches only take issue slots.
+        FORCE_INLINE bool prefetchRecords() const {
+            int64_t mappedBytes = 0;
+            for (const int64_t size : ctx->mmapPageSizes) {
+                mappedBytes += size;
+            }
+            return mappedBytes > sqLastLevelCacheBytes();
         }
 
         // The query correction factors from the context's tmpBuffer (written by saveSQSearchContext) and the ADC score

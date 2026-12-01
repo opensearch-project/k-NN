@@ -6,6 +6,7 @@
 #ifndef OPENSEARCH_KNN_SIMD_SQ_SEARCH_MULTIBIT_KERNELS_H
 #define OPENSEARCH_KNN_SIMD_SQ_SEARCH_MULTIBIT_KERNELS_H
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -82,6 +83,9 @@ namespace knn_jni::simd::similarity_function {
         SqSearchDp4Fn dp4 = nullptr;
         // Eight records per call; only set where it measured faster than four (NEON dotprod 4-bit).
         SqSearchDp8Fn dp8 = nullptr;
+        // Document code width (2 or 4) the kernel was resolved for; with `impl` it selects the bulk loop in
+        // scoreLuceneSqMultiBit. 0 when the kernel was not produced by resolveSqSearchKernel.
+        int32_t bits = 0;
     };
 
     // ---- Scalar (every platform) ----
@@ -141,6 +145,112 @@ namespace knn_jni::simd::similarity_function {
         KERNEL<4>(q, d, n, out);                                                                                        \
     }
 #define KNN_SQ_SEARCH_NO_TARGET
+
+    // Corrections and score of `count` records whose code dot products are in `dots` (shared by every bulk loop).
+    template <typename Format, typename Epilogue>
+    static inline void sqSearchFinishRecords(const Format& format, const Epilogue& epilogue, const uint8_t* const* vectors,
+                                             const int32_t* internalVectorIds, const uint32_t* dots, float* scores,
+                                             const int32_t count) {
+        for (int32_t k = 0; k < count; ++k) {
+            float ax, lx, additional, x1;
+            format.readDataCorrections(vectors[k], internalVectorIds[k], ax, lx, additional, x1);
+            scores[k] = epilogue.finish(ax, lx, additional, x1, static_cast<float>(dots[k]));
+        }
+    }
+
+    // Prefetches `count` whole records (codes and corrections), line-major: the first cache line of every record, then
+    // the second, and so on, so each record's first lines arrive first and the memory system works on many records at
+    // once. Records need not start on a line boundary, so the line holding each record's last byte is prefetched too.
+#if defined(KNN_SQ_SEARCH_X86)
+    // One software prefetch: Locality 3 = prefetcht0 (into L1), else prefetcht1 (into L2). Issued as volatile asm because
+    // GCC treats __builtin_prefetch as free of side effects and deletes loops that only prefetch (GCC 13 at -O2 and -O3
+    // for the two-loop nest below).
+    template <int Locality>
+    static inline void sqSearchPrefetch(const uint8_t* address) {
+        if constexpr (Locality == 3) {
+            __asm__ volatile("prefetcht0 %0" : : "m"(*address));
+        } else {
+            __asm__ volatile("prefetcht1 %0" : : "m"(*address));
+        }
+    }
+
+    template <int Locality>
+    static inline void sqSearchPrefetchLines(uint8_t* const* vectors, const int32_t count, const int32_t recordBytes) {
+        for (int32_t offset = 0; offset < recordBytes; offset += 64) {
+            for (int32_t k = 0; k < count; ++k) {
+                sqSearchPrefetch<Locality>(vectors[k] + offset);
+            }
+        }
+        for (int32_t k = 0; k < count; ++k) {
+            sqSearchPrefetch<Locality>(vectors[k] + recordBytes - 1);
+        }
+    }
+#endif
+
+    // Records of one bulk-loop chunk prefetched into L1 at most; larger chunks go to L2, where they fit without evicting
+    // each other (measured: 768-d 4-bit chunks of ~8 KB score fastest from L1, 1536-d chunks of ~16 KB from L2).
+    constexpr int32_t kSqSearchPrefetchL1Bytes = 12 * 1024;
+
+    // Prefetches a chunk's records before any of them is scored, when the format reports that its records come from
+    // DRAM (Format::prefetchRecords). Kept out of the kernels, so their loops issue only loads and arithmetic. x86 only,
+    // where it was measured; elsewhere the loop relies on the hardware prefetcher, as before.
+    template <typename Format>
+    static inline void sqSearchPrefetchRecords(const Format& format, uint8_t* const* vectors, const int32_t count) {
+#if defined(KNN_SQ_SEARCH_X86)
+        if (!format.prefetchRecords()) {
+            return;
+        }
+        const int32_t recordBytes = format.recordBytes();
+        if (static_cast<int64_t>(count) * recordBytes <= kSqSearchPrefetchL1Bytes) {
+            sqSearchPrefetchLines<3>(vectors, count, recordBytes);
+        } else {
+            sqSearchPrefetchLines<2>(vectors, count, recordBytes);
+        }
+#else
+        (void) format;
+        (void) vectors;
+        (void) count;
+#endif
+    }
+
+    // Records per chunk of the bulk loop: pointers are resolved and the records prefetched once per chunk.
+    constexpr int32_t kSqSearchBulkChunk = 64;
+
+    // KERNEL##Bulk: the bulk scoring loop of scoreLuceneSqMultiBit with KERNEL<N> called directly instead of through the
+    // SqSearchKernel function pointers, so the kernel inlines into the loop: the compiler keeps the query and constants
+    // in registers across batches and schedules the kernel together with the loop. The loop carries the kernel's target
+    // attribute, which that inlining requires. BATCH (8 or 4) is the largest batch, matching the kernel's entry points.
+    // Per chunk of up to kSqSearchBulkChunk records, the pointers come from one getVectorPointersInBulk call (which keeps
+    // all of them valid together) and the records are prefetched before scoring, outside the kernel.
+#define KNN_SQ_SEARCH_BULK(TARGET, KERNEL, BATCH)                                                                       \
+    template <typename Format, typename Epilogue>                                                                      \
+    TARGET static void KERNEL##Bulk(const Format& format, const Epilogue& epilogue, const uint8_t* q, const int32_t n, \
+                                    int32_t* internalVectorIds, float* scores, const int32_t numVectors) {             \
+        uint8_t* vectors[kSqSearchBulkChunk];                                                                           \
+        uint32_t dots[8];                                                                                               \
+        for (int32_t base = 0; base < numVectors; base += kSqSearchBulkChunk) {                                         \
+            const int32_t count = std::min(kSqSearchBulkChunk, numVectors - base);                                      \
+            int32_t* ids = &internalVectorIds[base];                                                                    \
+            float* out = &scores[base];                                                                                 \
+            format.getVectorPointersInBulk(vectors, ids, count);                                                        \
+            sqSearchPrefetchRecords(format, vectors, count);                                                            \
+            int32_t i = 0;                                                                                              \
+            if constexpr (BATCH == 8) {                                                                                 \
+                for (; i + 8 <= count; i += 8) {                                                                        \
+                    KERNEL<8>(q, &vectors[i], n, dots);                                                                 \
+                    sqSearchFinishRecords(format, epilogue, &vectors[i], &ids[i], dots, &out[i], 8);                    \
+                }                                                                                                       \
+            }                                                                                                           \
+            for (; i + 4 <= count; i += 4) {                                                                            \
+                KERNEL<4>(q, &vectors[i], n, dots);                                                                     \
+                sqSearchFinishRecords(format, epilogue, &vectors[i], &ids[i], dots, &out[i], 4);                        \
+            }                                                                                                           \
+            for (; i < count; ++i) {                                                                                    \
+                KERNEL<1>(q, &vectors[i], n, dots);                                                                     \
+                sqSearchFinishRecords(format, epilogue, &vectors[i], &ids[i], dots, &out[i], 1);                        \
+            }                                                                                                           \
+        }                                                                                                               \
+    }
 
 #if defined(KNN_SQ_SEARCH_X86)
 #define KNN_SQ_SEARCH_AVX2 __attribute__((target("avx2,popcnt")))
@@ -267,6 +377,21 @@ namespace knn_jni::simd::similarity_function {
         return remaining >= 64 ? ~0ULL : ((1ULL << remaining) - 1);
     }
 
+    // 64 code bytes at `p`: a plain load for a full chunk, or for the final partial chunk (Tail) a masked load of the
+    // bytes `m` selects, which never touches the bytes past them. The 4-bit AVX-512 kernels and the 2-bit VPOPCNTDQ
+    // kernel run full chunks with plain loads and only their last chunk masked, so the hot loop computes no mask (as
+    // the FP16 kernels since #3341). The 2-bit AVX-512BW kernel keeps the per-chunk mask: split the same way it
+    // measured about 3% slower at 100-200 dimensions.
+    template <bool Tail>
+    KNN_SQ_SEARCH_AVX512BW static inline __m512i sqSearchLoad64(const __mmask64 m, const uint8_t* p) {
+        if constexpr (Tail) {
+            return _mm512_maskz_loadu_epi8(m, p);
+        } else {
+            (void) m;
+            return _mm512_loadu_si512(p);
+        }
+    }
+
     KNN_SQ_SEARCH_AVX512BW static inline __m512i sqSearchPopcnt8Avx512(const __m512i v) {
         const __m512i lut = _mm512_set4_epi32(0x04030302, 0x03020201, 0x03020201, 0x02010100);
         const __m512i low = _mm512_set1_epi8(0x0F);
@@ -320,6 +445,22 @@ namespace knn_jni::simd::similarity_function {
         return _mm512_add_epi64(w, _mm512_slli_epi64(_mm512_popcnt_epi64(_mm512_and_si512(q3, d)), 3));
     }
 
+    template <int N, bool Tail>
+    KNN_SQ_SEARCH_AVX512POPCNT static inline void sqSearchDibitAvx512PopcntChunk(const uint8_t* q, const uint8_t* const* d,
+                                                                                 const int32_t n, const int32_t i, const __mmask64 m,
+                                                                                 __m512i (&acc0)[N], __m512i (&acc1)[N]) {
+        const __m512i q0 = sqSearchLoad64<Tail>(m, q + i);
+        const __m512i q1 = sqSearchLoad64<Tail>(m, q + n + i);
+        const __m512i q2 = sqSearchLoad64<Tail>(m, q + 2 * static_cast<int64_t>(n) + i);
+        const __m512i q3 = sqSearchLoad64<Tail>(m, q + 3 * static_cast<int64_t>(n) + i);
+        for (int k = 0; k < N; ++k) {
+            acc0[k] = _mm512_add_epi64(acc0[k],
+                sqSearchWeightedPopcntAvx512(q0, q1, q2, q3, sqSearchLoad64<Tail>(m, d[k] + i)));
+            acc1[k] = _mm512_add_epi64(acc1[k],
+                sqSearchWeightedPopcntAvx512(q0, q1, q2, q3, sqSearchLoad64<Tail>(m, d[k] + n + i)));
+        }
+    }
+
     template <int N>
     KNN_SQ_SEARCH_AVX512POPCNT static inline void sqSearchDibitAvx512Popcnt(const uint8_t* q, const uint8_t* const* d,
                                                                             const int32_t n, uint32_t* out) {
@@ -328,18 +469,12 @@ namespace knn_jni::simd::similarity_function {
             acc0[k] = _mm512_setzero_si512();
             acc1[k] = _mm512_setzero_si512();
         }
-        for (int32_t i = 0; i < n; i += 64) {
-            const __mmask64 m = sqSearchTailMask(n - i);
-            const __m512i q0 = _mm512_maskz_loadu_epi8(m, q + i);
-            const __m512i q1 = _mm512_maskz_loadu_epi8(m, q + n + i);
-            const __m512i q2 = _mm512_maskz_loadu_epi8(m, q + 2 * static_cast<int64_t>(n) + i);
-            const __m512i q3 = _mm512_maskz_loadu_epi8(m, q + 3 * static_cast<int64_t>(n) + i);
-            for (int k = 0; k < N; ++k) {
-                acc0[k] = _mm512_add_epi64(acc0[k],
-                    sqSearchWeightedPopcntAvx512(q0, q1, q2, q3, _mm512_maskz_loadu_epi8(m, d[k] + i)));
-                acc1[k] = _mm512_add_epi64(acc1[k],
-                    sqSearchWeightedPopcntAvx512(q0, q1, q2, q3, _mm512_maskz_loadu_epi8(m, d[k] + n + i)));
-            }
+        int32_t i = 0;
+        for (; i + 64 <= n; i += 64) {
+            sqSearchDibitAvx512PopcntChunk<N, false>(q, d, n, i, 0, acc0, acc1);
+        }
+        if (i < n) {
+            sqSearchDibitAvx512PopcntChunk<N, true>(q, d, n, i, sqSearchTailMask(n - i), acc0, acc1);
         }
         for (int k = 0; k < N; ++k) {
             out[k] = static_cast<uint32_t>(_mm512_reduce_add_epi64(acc0[k]) + (_mm512_reduce_add_epi64(acc1[k]) << 1));
@@ -355,6 +490,18 @@ namespace knn_jni::simd::similarity_function {
         return _mm512_madd_epi16(pairs, _mm512_set1_epi16(1));
     }
 
+    template <int N, bool Tail>
+    KNN_SQ_SEARCH_AVX512BW static inline void sqSearchNibbleAvx512BwChunk(const uint8_t* q, const uint8_t* const* d,
+                                                                          const int32_t n, const int32_t i,
+                                                                          const __mmask64 m, __m512i (&acc)[N]) {
+        const __m512i qh = sqSearchLoad64<Tail>(m, q + i);
+        const __m512i ql = sqSearchLoad64<Tail>(m, q + n + i);
+        for (int k = 0; k < N; ++k) {
+            const __m512i p = sqSearchLoad64<Tail>(m, d[k] + i);
+            acc[k] = _mm512_add_epi32(acc[k], sqSearchNibbleBlockAvx512Bw(qh, ql, p));
+        }
+    }
+
     template <int N>
     KNN_SQ_SEARCH_AVX512BW static inline void sqSearchNibbleAvx512Bw(const uint8_t* q, const uint8_t* const* d,
                                                                      const int32_t n, uint32_t* out) {
@@ -362,13 +509,12 @@ namespace knn_jni::simd::similarity_function {
         for (int k = 0; k < N; ++k) {
             acc[k] = _mm512_setzero_si512();
         }
-        for (int32_t i = 0; i < n; i += 64) {
-            const __mmask64 m = sqSearchTailMask(n - i);
-            const __m512i qh = _mm512_maskz_loadu_epi8(m, q + i);
-            const __m512i ql = _mm512_maskz_loadu_epi8(m, q + n + i);
-            for (int k = 0; k < N; ++k) {
-                acc[k] = _mm512_add_epi32(acc[k], sqSearchNibbleBlockAvx512Bw(qh, ql, _mm512_maskz_loadu_epi8(m, d[k] + i)));
-            }
+        int32_t i = 0;
+        for (; i + 64 <= n; i += 64) {
+            sqSearchNibbleAvx512BwChunk<N, false>(q, d, n, i, 0, acc);
+        }
+        if (i < n) {
+            sqSearchNibbleAvx512BwChunk<N, true>(q, d, n, i, sqSearchTailMask(n - i), acc);
         }
         for (int k = 0; k < N; ++k) {
             out[k] = static_cast<uint32_t>(_mm512_reduce_add_epi32(acc[k]));
@@ -376,23 +522,33 @@ namespace knn_jni::simd::similarity_function {
     }
 
     // vpdpbusd: u8 (document nibble) x s8 (query code, 0..15) summed in groups of four into int32 lanes.
+    template <int N, bool Tail>
+    KNN_SQ_SEARCH_AVX512VNNI static inline void sqSearchNibbleAvx512VnniChunk(const uint8_t* q, const uint8_t* const* d,
+                                                                              const int32_t n, const int32_t i,
+                                                                              const __mmask64 m, __m512i (&acc)[N]) {
+        const __m512i low = _mm512_set1_epi8(0x0F);
+        const __m512i qh = sqSearchLoad64<Tail>(m, q + i);
+        const __m512i ql = sqSearchLoad64<Tail>(m, q + n + i);
+        for (int k = 0; k < N; ++k) {
+            const __m512i p = sqSearchLoad64<Tail>(m, d[k] + i);
+            acc[k] = _mm512_dpbusd_epi32(acc[k], _mm512_and_si512(_mm512_srli_epi16(p, 4), low), qh);
+            acc[k] = _mm512_dpbusd_epi32(acc[k], _mm512_and_si512(p, low), ql);
+        }
+    }
+
     template <int N>
     KNN_SQ_SEARCH_AVX512VNNI static inline void sqSearchNibbleAvx512Vnni(const uint8_t* q, const uint8_t* const* d,
                                                                          const int32_t n, uint32_t* out) {
-        const __m512i low = _mm512_set1_epi8(0x0F);
         __m512i acc[N];
         for (int k = 0; k < N; ++k) {
             acc[k] = _mm512_setzero_si512();
         }
-        for (int32_t i = 0; i < n; i += 64) {
-            const __mmask64 m = sqSearchTailMask(n - i);
-            const __m512i qh = _mm512_maskz_loadu_epi8(m, q + i);
-            const __m512i ql = _mm512_maskz_loadu_epi8(m, q + n + i);
-            for (int k = 0; k < N; ++k) {
-                const __m512i p = _mm512_maskz_loadu_epi8(m, d[k] + i);
-                acc[k] = _mm512_dpbusd_epi32(acc[k], _mm512_and_si512(_mm512_srli_epi16(p, 4), low), qh);
-                acc[k] = _mm512_dpbusd_epi32(acc[k], _mm512_and_si512(p, low), ql);
-            }
+        int32_t i = 0;
+        for (; i + 64 <= n; i += 64) {
+            sqSearchNibbleAvx512VnniChunk<N, false>(q, d, n, i, 0, acc);
+        }
+        if (i < n) {
+            sqSearchNibbleAvx512VnniChunk<N, true>(q, d, n, i, sqSearchTailMask(n - i), acc);
         }
         for (int k = 0; k < N; ++k) {
             out[k] = static_cast<uint32_t>(_mm512_reduce_add_epi32(acc[k]));
@@ -405,6 +561,13 @@ namespace knn_jni::simd::similarity_function {
     KNN_SQ_SEARCH_ENTRY_POINTS(KNN_SQ_SEARCH_AVX512BW, sqSearchNibbleAvx512Bw)
     KNN_SQ_SEARCH_ENTRY_POINTS(KNN_SQ_SEARCH_AVX512POPCNT, sqSearchDibitAvx512Popcnt)
     KNN_SQ_SEARCH_ENTRY_POINTS(KNN_SQ_SEARCH_AVX512VNNI, sqSearchNibbleAvx512Vnni)
+
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX2, sqSearchDibitAvx2, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX2, sqSearchNibbleAvx2, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512BW, sqSearchDibitAvx512Bw, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512BW, sqSearchNibbleAvx512Bw, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512POPCNT, sqSearchDibitAvx512Popcnt, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_AVX512VNNI, sqSearchNibbleAvx512Vnni, 4)
 
 #undef KNN_SQ_SEARCH_AVX2
 #undef KNN_SQ_SEARCH_AVX512BW
@@ -529,12 +692,16 @@ namespace knn_jni::simd::similarity_function {
                                                                  uint32_t* out) {
         sqSearchNibbleNeonDot<8>(q, d, n, out);
     }
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_DOTPROD, sqSearchNibbleNeonDot, 8)
 #undef KNN_SQ_SEARCH_DOTPROD
 #endif  // __linux__
     KNN_SQ_SEARCH_ENTRY_POINTS(KNN_SQ_SEARCH_NO_TARGET, sqSearchDibitNeon)
     KNN_SQ_SEARCH_ENTRY_POINTS(KNN_SQ_SEARCH_NO_TARGET, sqSearchNibbleNeon)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_NO_TARGET, sqSearchDibitNeon, 4)
+    KNN_SQ_SEARCH_BULK(KNN_SQ_SEARCH_NO_TARGET, sqSearchNibbleNeon, 4)
 #endif  // KNN_SQ_SEARCH_ARM
 #undef KNN_SQ_SEARCH_ENTRY_POINTS
+#undef KNN_SQ_SEARCH_BULK
 #undef KNN_SQ_SEARCH_NO_TARGET
 
     // ---- Runtime selection ----
@@ -565,10 +732,8 @@ namespace knn_jni::simd::similarity_function {
         return features;
     }
 
-    // Resolves the kernel for document code width `bits` (2 or 4). `Auto` picks the fastest implementation the CPU
-    // supports and always succeeds. Any other request returns false, leaving `out` untouched, when that implementation does
-    // not exist for this width / architecture or the CPU lacks the instructions (used by tests to run every kernel).
-    static inline bool resolveSqSearchKernel(const int32_t bits, SqSearchImpl requested, SqSearchKernel& out) {
+    // Selects the implementation and fills the function pointers for resolveSqSearchKernel, which also records `bits`.
+    static inline bool selectSqSearchKernel(const int32_t bits, SqSearchImpl requested, SqSearchKernel& out) {
         if (bits != 2 && bits != 4) {
             return false;
         }
@@ -634,6 +799,19 @@ namespace knn_jni::simd::similarity_function {
         return false;
     }
 
+    // Resolves the kernel for document code width `bits` (2 or 4). `Auto` picks the fastest implementation the CPU
+    // supports and always succeeds. Any other request returns false, leaving `out` untouched, when that implementation does
+    // not exist for this width / architecture or the CPU lacks the instructions (used by tests to run every kernel).
+    static inline bool resolveSqSearchKernel(const int32_t bits, const SqSearchImpl requested, SqSearchKernel& out) {
+        SqSearchKernel kernel;
+        if (!selectSqSearchKernel(bits, requested, kernel)) {
+            return false;
+        }
+        kernel.bits = bits;
+        out = kernel;
+        return true;
+    }
+
     // The auto-selected kernel for `bits` (2 or 4), resolved once per process.
     static inline const SqSearchKernel& sqSearchKernel(const int32_t bits) {
         static const SqSearchKernel two = [] { SqSearchKernel k; resolveSqSearchKernel(2, SqSearchImpl::Auto, k); return k; }();
@@ -644,10 +822,41 @@ namespace knn_jni::simd::similarity_function {
     // Scores `internalVectorIds[0..numVectors)` of a sq_format.h format with `kernel`: eight records per kernel call when the
     // kernel has an eight-record entry point, then four, then one at a time. `dotBytes` is the stripe length for 2-bit codes and the packed length for 4-bit codes; the format
     // locates the records and their corrections, and `epilogue` turns a dot product and those corrections into a score.
+    // SIMD kernels run through their KERNEL##Bulk loop, chosen once per call, with the kernel inlined; the scalar kernel
+    // (and a kernel not produced by resolveSqSearchKernel) runs through the function pointers below.
     template <typename Format, typename Epilogue>
     static inline void scoreLuceneSqMultiBit(const Format& format, const Epilogue& epilogue, const SqSearchKernel& kernel,
                                              const uint8_t* queryPtr, const int32_t dotBytes, int32_t* internalVectorIds,
                                              float* scores, const int32_t numVectors) {
+        const bool dibit = kernel.bits == 2;
+        (void) dibit;  // unused where no SIMD kernel is compiled in
+        if (kernel.bits == 2 || kernel.bits == 4) {
+            switch (kernel.impl) {
+#if defined(KNN_SQ_SEARCH_X86)
+                case SqSearchImpl::X86Avx2:
+                    return dibit ? sqSearchDibitAvx2Bulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors)
+                                 : sqSearchNibbleAvx2Bulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                case SqSearchImpl::X86Avx512Bw:
+                    return dibit ? sqSearchDibitAvx512BwBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors)
+                                 : sqSearchNibbleAvx512BwBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                case SqSearchImpl::X86Avx512Popcnt:
+                    return sqSearchDibitAvx512PopcntBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+                case SqSearchImpl::X86Avx512Vnni:
+                    return sqSearchNibbleAvx512VnniBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+#endif
+#if defined(KNN_SQ_SEARCH_ARM)
+                case SqSearchImpl::Neon:
+                    return dibit ? sqSearchDibitNeonBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors)
+                                 : sqSearchNibbleNeonBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+#if defined(__linux__)
+                case SqSearchImpl::NeonDotProd:
+                    return sqSearchNibbleNeonDotBulk(format, epilogue, queryPtr, dotBytes, internalVectorIds, scores, numVectors);
+#endif
+#endif
+                default:
+                    break;
+            }
+        }
         int32_t i = 0;
         uint8_t* vectors[8];
         uint32_t dots[8];
