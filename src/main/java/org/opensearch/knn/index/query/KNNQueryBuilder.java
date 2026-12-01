@@ -476,6 +476,19 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
         MethodComponentContext methodComponentContext = queryConfigFromMapping.getMethodComponentContext();
         SpaceType spaceType = queryConfigFromMapping.getSpaceType();
         VectorDataType vectorDataType = queryConfigFromMapping.getVectorDataType();
+        // Byte vectors are stored at full precision, so a rescore pass cannot change the scores or the top k.
+        // Only a rescore the user asked for is rejected; field defaults and "rescore": false are left alone.
+        if (vectorDataType == VectorDataType.BYTE && rescoreContext != null && rescoreContext.isRescoreEnabled()) {
+            throw new IllegalArgumentException(
+                String.format(
+                    Locale.ROOT,
+                    "[%s] rescore is not supported for field [%s] with data_type [%s]",
+                    NAME,
+                    this.fieldName,
+                    vectorDataType.getValue()
+                )
+            );
+        }
         RescoreContext processedRescoreContext = resolveRescore(knnVectorFieldType, rescoreContext);
         // Transform the query vector if it's required. It will return `vector` itself if transform is not needed.
         // Otherwise, it will return a new transformed vector.
