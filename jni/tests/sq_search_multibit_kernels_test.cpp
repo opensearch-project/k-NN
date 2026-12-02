@@ -249,6 +249,10 @@ struct TestFormat {
     uint8_t* getVectorPointer(const int32_t internalVectorId) const { return base + internalVectorId * stride; }
     int32_t recordBytes() const { return static_cast<int32_t>(stride); }
     bool prefetchRecords() const { return prefetch; }
+    // nullptr for every third id to cover the skip path.
+    const uint8_t* prefetchAddress(const int32_t internalVectorId) const {
+        return internalVectorId % 3 == 0 ? nullptr : getVectorPointer(internalVectorId);
+    }
     void readDataCorrections(const uint8_t* dataVec, const int32_t internalVectorId, float& ax, float& lx,
                              float& additional, float& x1) const {
         ax = dataVec == getVectorPointer(internalVectorId) ? 1.0f : 0.0f;

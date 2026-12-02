@@ -175,7 +175,8 @@ namespace knn_jni::simd::similarity_function {
     }
 
     template <int Locality>
-    static inline void sqSearchPrefetchLines(uint8_t* const* vectors, const int32_t count, const int32_t recordBytes) {
+    static inline void sqSearchPrefetchLines(const uint8_t* const* vectors, const int32_t count,
+                                             const int32_t recordBytes) {
         for (int32_t offset = 0; offset < recordBytes; offset += 64) {
             for (int32_t k = 0; k < count; ++k) {
                 sqSearchPrefetch<Locality>(vectors[k] + offset);
@@ -191,37 +192,65 @@ namespace knn_jni::simd::similarity_function {
     // each other (measured: 768-d 4-bit chunks of ~8 KB score fastest from L1, 1536-d chunks of ~16 KB from L2).
     constexpr int32_t kSqSearchPrefetchL1Bytes = 12 * 1024;
 
-    // Prefetches a chunk's records before any of them is scored, when the format reports that its records come from
-    // DRAM (Format::prefetchRecords). Kept out of the kernels, so their loops issue only loads and arithmetic. x86 only,
-    // where it was measured; elsewhere the loop relies on the hardware prefetcher, as before.
+    // Records per chunk of the bulk loop.
+    constexpr int32_t kSqSearchBulkChunk = 64;
+
+#if defined(KNN_SQ_SEARCH_X86)
+    // Prefetches `count` records into L1 if they fit in kSqSearchPrefetchL1Bytes, else L2.
     template <typename Format>
-    static inline void sqSearchPrefetchRecords(const Format& format, uint8_t* const* vectors, const int32_t count) {
+    static inline void sqSearchPrefetchChunk(const Format& format, const uint8_t* const* records, const int32_t count) {
+        const int32_t recordBytes = format.recordBytes();
+        if (static_cast<int64_t>(count) * recordBytes <= kSqSearchPrefetchL1Bytes) {
+            sqSearchPrefetchLines<3>(records, count, recordBytes);
+        } else {
+            sqSearchPrefetchLines<2>(records, count, recordBytes);
+        }
+    }
+#endif
+
+    // Called once per chunk before scoring it, when Format::prefetchRecords. Prefetches the first chunk, then the next
+    // chunk while this one is scored. Next-chunk addresses come from Format::prefetchAddress (nullptr skipped), which
+    // keeps the pointers in `vectors` valid. x86 only.
+    template <typename Format>
+    static inline void sqSearchPrefetchRecords(const Format& format, uint8_t* const* vectors,
+                                               const int32_t* internalVectorIds, const int32_t base, const int32_t count,
+                                               const int32_t numVectors) {
 #if defined(KNN_SQ_SEARCH_X86)
         if (!format.prefetchRecords()) {
             return;
         }
-        const int32_t recordBytes = format.recordBytes();
-        if (static_cast<int64_t>(count) * recordBytes <= kSqSearchPrefetchL1Bytes) {
-            sqSearchPrefetchLines<3>(vectors, count, recordBytes);
-        } else {
-            sqSearchPrefetchLines<2>(vectors, count, recordBytes);
+        if (base == 0) {
+            sqSearchPrefetchChunk(format, vectors, count);
+        }
+        const int32_t next = base + count;
+        if (next < numVectors) {
+            const int32_t nextCount = std::min(kSqSearchBulkChunk, numVectors - next);
+            const uint8_t* records[kSqSearchBulkChunk];
+            int32_t found = 0;
+            for (int32_t k = 0; k < nextCount; ++k) {
+                const uint8_t* record = format.prefetchAddress(internalVectorIds[next + k]);
+                if (record != nullptr) {
+                    records[found++] = record;
+                }
+            }
+            sqSearchPrefetchChunk(format, records, found);
         }
 #else
         (void) format;
         (void) vectors;
+        (void) internalVectorIds;
+        (void) base;
         (void) count;
+        (void) numVectors;
 #endif
     }
-
-    // Records per chunk of the bulk loop: pointers are resolved and the records prefetched once per chunk.
-    constexpr int32_t kSqSearchBulkChunk = 64;
 
     // KERNEL##Bulk: the bulk scoring loop of scoreLuceneSqMultiBit with KERNEL<N> called directly instead of through the
     // SqSearchKernel function pointers, so the kernel inlines into the loop: the compiler keeps the query and constants
     // in registers across batches and schedules the kernel together with the loop. The loop carries the kernel's target
     // attribute, which that inlining requires. BATCH (8 or 4) is the largest batch, matching the kernel's entry points.
     // Per chunk of up to kSqSearchBulkChunk records, the pointers come from one getVectorPointersInBulk call (which keeps
-    // all of them valid together) and the records are prefetched before scoring, outside the kernel.
+    // all of them valid together); the next chunk is prefetched while this one is scored (sqSearchPrefetchRecords).
 #define KNN_SQ_SEARCH_BULK(TARGET, KERNEL, BATCH)                                                                       \
     template <typename Format, typename Epilogue>                                                                      \
     TARGET static void KERNEL##Bulk(const Format& format, const Epilogue& epilogue, const uint8_t* q, const int32_t n, \
@@ -233,7 +262,7 @@ namespace knn_jni::simd::similarity_function {
             int32_t* ids = &internalVectorIds[base];                                                                    \
             float* out = &scores[base];                                                                                 \
             format.getVectorPointersInBulk(vectors, ids, count);                                                        \
-            sqSearchPrefetchRecords(format, vectors, count);                                                            \
+            sqSearchPrefetchRecords(format, vectors, internalVectorIds, base, count, numVectors);                       \
             int32_t i = 0;                                                                                              \
             if constexpr (BATCH == 8) {                                                                                 \
                 for (; i + 8 <= count; i += 8) {                                                                        \

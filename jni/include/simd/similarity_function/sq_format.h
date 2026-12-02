@@ -73,9 +73,14 @@ namespace knn_jni::simd::similarity_function {
     struct LuceneSqFormat final {
         SimdVectorSearchContext* ctx;
         int32_t binaryCodeBytes;
+        // Mapped size > LLC. mmapPageSizes holds cumulative end offsets, so the total is the last entry.
+        bool mappedLargerThanLlc;
 
         FORCE_INLINE LuceneSqFormat(SimdVectorSearchContext* srchContext, const int32_t codeBytes)
-            : ctx(srchContext), binaryCodeBytes(codeBytes) {}
+            : ctx(srchContext),
+              binaryCodeBytes(codeBytes),
+              mappedLargerThanLlc(!srchContext->mmapPageSizes.empty()
+                                  && srchContext->mmapPageSizes.back() > sqLastLevelCacheBytes()) {}
 
         FORCE_INLINE void getVectorPointersInBulk(uint8_t* vectors[], int32_t* internalVectorIds,
                                                   const int32_t numVectors) const {
@@ -116,11 +121,13 @@ namespace knn_jni::simd::similarity_function {
         // off when the vector region does not fit in the last-level cache, so the random elements of a bulk call come
         // from DRAM; on cache-resident regions the prefetches only take issue slots.
         FORCE_INLINE bool prefetchRecords() const {
-            int64_t mappedBytes = 0;
-            for (const int64_t size : ctx->mmapPageSizes) {
-                mappedBytes += size;
-            }
-            return mappedBytes > sqLastLevelCacheBytes();
+            return mappedLargerThanLlc;
+        }
+
+        // Prefetch address of element `id`, or nullptr if it straddles two regions. Never touches tmpBuffer, so held
+        // pointers stay valid.
+        FORCE_INLINE const uint8_t* prefetchAddress(const int32_t internalVectorId) const {
+            return ctx->getVectorPointerIfContiguous(internalVectorId);
         }
 
         // The query correction factors from the context's tmpBuffer (written by saveSQSearchContext) and the ADC score
