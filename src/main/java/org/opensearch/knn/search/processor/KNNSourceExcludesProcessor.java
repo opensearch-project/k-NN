@@ -22,6 +22,7 @@ import org.opensearch.index.query.NestedQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.common.regex.Regex;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.mapper.KNNVectorFieldMapper;
 import org.opensearch.search.fetch.StoredFieldsContext;
 import org.opensearch.search.fetch.subphase.FetchSourceContext;
@@ -52,6 +53,8 @@ import java.util.Set;
  * <ul>
  *   <li>The request has no target indices, or none resolve to a concrete index.</li>
  *   <li>The index mapping has {@code "_source": {"enabled": false}} — nothing to filter.</li>
+ *   <li>No target index has {@code index.knn.exclude_vectors_from_source} set to {@code true}
+ *       (the default) — every index opted out.</li>
  *   <li>The request explicitly disables source ({@code _source: false}) or fully enables it
  *       ({@code _source: true} with no includes/excludes).</li>
  *   <li>{@code stored_fields: _none_} — source is suppressed at the transport layer.</li>
@@ -66,6 +69,8 @@ import java.util.Set;
  *   <li>The user's {@code _source.includes} already covers the field (exact or glob pattern).</li>
  *   <li>The user's {@code _source.excludes} already covers the field (exact or glob pattern).</li>
  *   <li>The index mapping's {@code _source.excludes} already covers the field.</li>
+ *   <li>The field's index has {@code index.knn.exclude_vectors_from_source} set to {@code false}.
+ *       In a multi-index search only the fields of indices that keep the default are excluded.</li>
  * </ul>
  *
  * <p>Inner hits whose source is explicitly disabled ({@code _source: false}) are left unchanged;
@@ -125,8 +130,9 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
     /**
      * Resolves concrete index names from the request (handling aliases, wildcards, date-math)
      * and collects all exposed {@code knn_vector} field paths across those indices.
-     * Fields whose index has {@code _source} disabled, or that are already covered by the
-     * index-level {@code _source.excludes}, are not included.
+     * Fields whose index has {@code _source} disabled or {@code index.knn.exclude_vectors_from_source}
+     * set to {@code false}, or that are already covered by the index-level {@code _source.excludes},
+     * are not included.
      */
     private Set<String> getVectorFieldsFromMappings(SearchRequest request) {
         String[] indices = request.indices();
@@ -140,7 +146,7 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
 
         for (String indexName : concreteIndices) {
             IndexMetadata indexMetadata = state.metadata().index(indexName);
-            if (indexMetadata != null) {
+            if (indexMetadata != null && KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.get(indexMetadata.getSettings())) {
                 collectExposedVectorFields(indexMetadata, vectorFields);
             }
         }
@@ -161,8 +167,12 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
         if (SourceInspector.isEnabled(mappingSource) == false) {
             return;
         }
-        collectVectorFields(mappingSource, "", vectorFields);
-        vectorFields.removeIf(field -> SourceInspector.isAlreadyExcluded(field, mappingSource));
+        // Filter against this index's own mapping excludes before merging, so one index's mapping
+        // cannot drop a vector field that another index in the same request still stores.
+        final Set<String> indexVectorFields = new HashSet<>();
+        collectVectorFields(mappingSource, "", indexVectorFields);
+        indexVectorFields.removeIf(field -> SourceInspector.isAlreadyExcluded(field, mappingSource));
+        vectorFields.addAll(indexVectorFields);
     }
 
     /**
