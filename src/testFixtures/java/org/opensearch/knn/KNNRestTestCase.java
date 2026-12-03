@@ -2895,11 +2895,11 @@ public class KNNRestTestCase extends ODFERestTestCase {
     }
 
     /**
-     * Returns true when the BWC old-cluster version accepts nmslib through the top-level "engine" mapping
-     * parameter with no "method" block. The top-level "engine" parameter was added in V_3_3_0, and the reject
-     * was introduced in {@link org.opensearch.knn.common.KNNConstants#TOP_LEVEL_ENGINE_RESTRICTION_VERSION}.
-     * Tests that verify such an index keeps working after upgrade must only run when the old cluster is in
-     * that range (otherwise the old cluster either does not know the parameter or rejects the mapping).
+     * Returns true when the BWC old cluster can create and index into an nmslib index set through the top-level
+     * "engine" mapping parameter with no "method" block. The top-level "engine" parameter was added in V_3_3_0 and
+     * the reject was introduced in {@link org.opensearch.knn.common.KNNConstants#TOP_LEVEL_ENGINE_RESTRICTION_VERSION}.
+     * The lower bound is V_3_10_0 rather than V_3_3_0 because before 3.10.0 a native nmslib index build can free the
+     * off-heap vectors twice and crash the node's JVM (#3621), which takes the old cluster down mid-test.
      */
     protected boolean isTopLevelNmslibPermittedOnOldCluster(final Optional<String> bwcVersion) {
         if (bwcVersion.isEmpty()) {
@@ -2910,7 +2910,7 @@ public class KNNRestTestCase extends ODFERestTestCase {
             versionString = versionString.substring(0, versionString.length() - 9);
         }
         final Version version = Version.fromString(versionString);
-        return version.onOrAfter(Version.V_3_3_0)
+        return version.onOrAfter(Version.V_3_10_0)
             && version.before(org.opensearch.knn.common.KNNConstants.TOP_LEVEL_ENGINE_RESTRICTION_VERSION);
     }
 

@@ -19,6 +19,9 @@ import static org.opensearch.knn.common.KNNConstants.TOP_LEVEL_PARAMETER_ENGINE;
  * through 3.10.x accept this mapping and create a real nmslib index. During and after a rolling upgrade, that index
  * must stay searchable and accept new docs. Once the cluster is fully upgraded, creating a new index the same way is
  * rejected.
+ * <p>
+ * Runs only from old clusters on 3.10.x: before 3.10.0 a native nmslib index build can crash the node's JVM
+ * (#3621), so the old cluster cannot reliably host the index. See {@link #isTopLevelNmslibPermittedOnOldCluster}.
  */
 public class TopLevelNmslibEngineBWCIT extends AbstractRollingUpgradeTestCase {
 

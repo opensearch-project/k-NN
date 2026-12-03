@@ -17,6 +17,9 @@ import static org.opensearch.knn.common.KNNConstants.TOP_LEVEL_PARAMETER_ENGINE;
  * Covers nmslib set through the top-level "engine" mapping parameter with no "method" block. Old clusters on 3.3.0
  * through 3.10.x accept this mapping and create a real nmslib index. After upgrade, that index must keep loading, stay
  * searchable and accept new docs, while creating a new index the same way is rejected.
+ * <p>
+ * Runs only from old clusters on 3.10.x: before 3.10.0 a native nmslib index build can crash the node's JVM
+ * (#3621), so the old cluster cannot reliably host the index. See {@link #isTopLevelNmslibPermittedOnOldCluster}.
  */
 public class TopLevelNmslibEngineBWCIT extends AbstractRestartUpgradeTestCase {
 
