@@ -444,12 +444,12 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
 
                 // Resolve method component. For the legacy case where space type can be configured at index level,
                 // it first tries to use the given one then tries to get it from index setting when the space type is UNDEFINED.
-                final KNNEngine resolvedKNNEngine = resolveKNNMethodComponents(builder, parserContext, resolvedSpaceType);
+                resolveKNNMethodComponents(builder, parserContext, resolvedSpaceType);
                 // Validate if the KNN engine is allowed for index creation
                 validateBlockedKNNEngine(
                     builder.knnMethodContext.get(),
                     builder.topLevelEngine.isConfigured(),
-                    resolvedKNNEngine,
+                    builder.originalParameters.getResolvedKnnMethodContext().getKnnEngine(),
                     parserContext.indexVersionCreated()
                 );
                 validateFromKNNMethod(builder);
@@ -514,7 +514,7 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
          *
          * @param knnMethodContext The KNN method configuration from the mapping, or null if "method" is not set.
          * @param isTopLevelEngineConfigured Whether the top-level "engine" parameter is set in the mapping.
-         * @param resolvedKNNEngine The engine resolved for the field.
+         * @param resolvedKNNEngine The engine resolved for the field, from the resolved method context.
          * @param indexVersionCreated The OpenSearch version when the index is being created.
          * @throws IllegalArgumentException if the engine is NMSLIB and version is 3.0.0 or later.
          */
@@ -607,10 +607,7 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
             }
         }
 
-        /**
-         * Resolves the method components of the field and returns the engine resolved for it.
-         */
-        private KNNEngine resolveKNNMethodComponents(
+        private void resolveKNNMethodComponents(
             KNNVectorFieldMapper.Builder builder,
             ParserContext parserContext,
             SpaceType resolvedSpaceType
@@ -654,7 +651,6 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
             // user. Now that we have resolved, we need to update this in the original parameters.
             builder.originalParameters.setResolvedKnnMethodContext(resolvedMethodContext.getKnnMethodContext());
             builder.knnMethodConfigContext.setCompressionLevel(resolvedMethodContext.getCompressionLevel());
-            return resolvedKNNEngine;
         }
 
         private boolean isKNNDisabled(Settings settings) {
