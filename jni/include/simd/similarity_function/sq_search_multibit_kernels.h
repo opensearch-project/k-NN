@@ -691,7 +691,13 @@ namespace knn_jni::simd::similarity_function {
     }
 
 #if defined(__linux__)
+#if defined(__ARM_FEATURE_DOTPROD)
+// The TU already has dotprod. A narrower arch attribute would stop GCC inlining FORCE_INLINE format methods into the
+// bulk loop ("target specific option mismatch").
+#define KNN_SQ_SEARCH_DOTPROD
+#else
 #define KNN_SQ_SEARCH_DOTPROD __attribute__((target("arch=armv8.2-a+dotprod")))
+#endif
 
     // udot: four u8 x u8 products summed into each u32 lane.
     template <int N>
