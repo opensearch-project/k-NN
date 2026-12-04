@@ -276,6 +276,67 @@ public class KNNVectorFieldMapperTests extends KNNTestCase {
         assertNotNull(builderWithFaiss);
     }
 
+    public void testKNNVectorFieldMapper_withBlockedTopLevelEngine() throws IOException {
+        String fieldName = "test-field-name";
+        String indexName = "test-index";
+        String expectedMessage = "nmslib engine is deprecated and cannot be used for new index creation in OpenSearch from 3.0.0.";
+
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, true).build();
+        ModelDao modelDao = mock(ModelDao.class);
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> modelDao);
+
+        // Top-level nmslib engine with no "method" block is rejected for new indices
+        XContentBuilder topLevelNmslib = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 2)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, KNNEngine.NMSLIB.getName())
+            .endObject();
+        IllegalArgumentException exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> typeParser.parse(fieldName, xContentBuilderToMap(topLevelNmslib), buildParserContext(indexName, settings))
+        );
+        assertEquals(expectedMessage, exception.getMessage());
+
+        // Top-level nmslib engine combined with a "method" block that has no engine is also rejected
+        XContentBuilder topLevelNmslibWithMethod = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 2)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, KNNEngine.NMSLIB.getName())
+            .startObject(KNN_METHOD)
+            .field(NAME, METHOD_HNSW)
+            .endObject()
+            .endObject();
+        exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> typeParser.parse(fieldName, xContentBuilderToMap(topLevelNmslibWithMethod), buildParserContext(indexName, settings))
+        );
+        assertEquals(expectedMessage, exception.getMessage());
+
+        // Indices created before the gate through the top-level path keep loading
+        KNNVectorFieldMapper.Builder builderBeforeGate = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            fieldName,
+            xContentBuilderToMap(topLevelNmslib),
+            buildLegacyParserContext(indexName, settings, Version.V_3_10_0)
+        );
+        assertNotNull(builderBeforeGate);
+
+        // Top-level faiss engine with no "method" block is still accepted
+        XContentBuilder topLevelFaiss = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 2)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, KNNEngine.FAISS.getName())
+            .endObject();
+        KNNVectorFieldMapper.Builder builderWithFaiss = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            fieldName,
+            xContentBuilderToMap(topLevelFaiss),
+            buildParserContext(indexName, settings)
+        );
+        assertNotNull(builderWithFaiss);
+    }
+
     public void testKNNVectorFieldMapperLucene_docValueDefaults() throws IOException {
         String fieldName = "test-field-name";
         String indexName = "test-index";
