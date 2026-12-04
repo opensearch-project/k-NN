@@ -393,4 +393,15 @@ public class KNNSettingsTests extends KNNTestCase {
             )
         );
     }
+
+    public void testExcludeVectorsFromSourceDefaultsToTrueAndIsRegisteredAsDynamicIndexSetting() {
+        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_DEFAULT_VALUE);
+        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.getDefault(Settings.EMPTY));
+        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.hasIndexScope());
+        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.isDynamic());
+        assertTrue(
+            "the key must be registered, or an index could not carry it",
+            new KNNPlugin().getSettings().contains(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING)
+        );
+    }
 }
