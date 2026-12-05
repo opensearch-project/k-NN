@@ -20,6 +20,7 @@ import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.script.Script;
 import org.opensearch.knn.KNNRestTestCase;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.engine.KNNEngine;
 import org.opensearch.knn.plugin.script.KNNScoringScriptEngine;
@@ -96,6 +97,37 @@ public class KNNSourceExcludesProcessorIT extends KNNRestTestCase {
         assertNotNull(source);
         assertTrue(source.containsKey(TEXT_FIELD));
         assertFalse("Vector field should be excluded from _source by default", source.containsKey(VECTOR_FIELD));
+
+        deleteIndex(indexName);
+    }
+
+    @SneakyThrows
+    public void testSearchResponse_excludeVectorsFromSourceIndexSetting_togglesVectorInSource() {
+        String indexName = INDEX_NAME + "-index-setting";
+        createIndexWithVectorAndTextField(indexName);
+        indexDocumentWithVectorAndText(indexName, "1", TEST_VECTOR, "hello world");
+        refreshIndex(indexName);
+
+        String query = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("query")
+            .startObject("match_all")
+            .endObject()
+            .endObject()
+            .endObject()
+            .toString();
+
+        Map<String, Object> source = getSource(parseHits(performSearch(indexName, query)).get(0));
+        assertTrue(source.containsKey(TEXT_FIELD));
+        assertFalse("Vector field should be excluded from _source by default", source.containsKey(VECTOR_FIELD));
+
+        updateIndexSettings(indexName, Settings.builder().put(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE, false));
+        source = getSource(parseHits(performSearch(indexName, query)).get(0));
+        assertTrue("Vector field should be returned when the index opts out", source.containsKey(VECTOR_FIELD));
+
+        updateIndexSettings(indexName, Settings.builder().put(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE, true));
+        source = getSource(parseHits(performSearch(indexName, query)).get(0));
+        assertFalse("Vector field should be excluded again when the index opts back in", source.containsKey(VECTOR_FIELD));
 
         deleteIndex(indexName);
     }
