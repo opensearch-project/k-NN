@@ -14,14 +14,25 @@ import org.apache.lucene.store.RandomAccessInput;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * An {@link IndexInput} over flat vector data that reads with blocking positional reads on the calling thread from a
- * file channel opened with {@code O_DIRECT}, so the bytes do not go through the page cache. Every read is rounded out
- * to whole blocks of the file store's block size into a reusable direct buffer, shared by the random readers on a thread.
+ * An {@link IndexInput} over flat vector data that reads from a file channel opened with {@code O_DIRECT}, so the bytes
+ * do not go through the page cache. Every read is rounded out to whole blocks of the file store's block size.
+ *
+ * <p>Prefetch: the hints Lucene sends between two reads form a batch. They are only recorded, since without a page cache
+ * a read started at the hint costs a device read even if nobody reads the bytes. The batch's first read reads its own
+ * range on this thread and hands the other ranges to the {@link DirectIOPrefetchExecutor}. Each range is then read once: by a
+ * pool thread, into a heap buffer that later reads use, or here, if this thread reaches it before a pool thread claims
+ * it. A read waits only for a range a pool thread is already reading. The next batch's first hint drops what this
+ * batch left unread.
  *
  * <p>Beside the channel each instance keeps the matching input of the original directory, with the same coordinates.
  * A read that fails on the channel is read again through that input, from the start of the whole request, and the
@@ -35,6 +46,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class DirectIOVectorIndexInput extends IndexInput {
 
     private static final AtomicLong IDS = new AtomicLong();
+    private static final int MAX_RANGE_BYTES = 128 * 1024;
+    private static final int MAX_BATCH_BYTES = 2 * 1024 * 1024;
 
     private final DirectIOFile file;
     private final IndexInput originalInput;
@@ -47,9 +60,13 @@ public final class DirectIOVectorIndexInput extends IndexInput {
     private long filePointer;
     private boolean closed;
     private DirectIOWindow ownWindow;
-    // The buffer the last fill read through, its thread's window or this input's own, and the bytes it holds.
+    // The buffer the last fill read through, a window or the bytes a pool thread read, and the bytes it holds.
     private ByteBuffer buffer;
     private int bufferValid;
+    // The hints since the last read: a batch, recorded at prefetch and started by the next read, and its aligned bytes.
+    private final List<PrefetchRangeTask> batch = new ArrayList<>();
+    private boolean hintsPending;
+    private long batchBytes;
 
     DirectIOVectorIndexInput(
         final String description,
@@ -296,9 +313,83 @@ public final class DirectIOVectorIndexInput extends IndexInput {
         }
     }
 
-    // Makes sure the buffer holds the byte at an absolute offset, with one aligned positional read when it does not,
-    // and returns that byte's index in the buffer.
+    // Makes sure the buffer holds the byte at an absolute offset, from a hinted range or with one aligned positional
+    // read, and returns that byte's index in the buffer.
     private int fill(final long absolute) throws IOException {
+        if (hintsPending) {
+            hintsPending = false;
+            startBatch(absolute);
+        }
+        final PrefetchRangeTask range = hintedRange(absolute);
+        return range == null ? readThroughWindow(absolute) : readHinted(range, absolute);
+    }
+
+    // The batch's first read reads its own range here, so the other ranges go to the pool, in hint order, until the
+    // queue is full. Ranges not submitted are read here when reached. The batch is dropped if no range covers this read
+    // (the caller moved on) or the thread is interrupted (its next read closes the channel).
+    private void startBatch(final long absolute) {
+        if (hintedRange(absolute) == null || Thread.currentThread().isInterrupted()) {
+            dropBatch();
+            return;
+        }
+        final ExecutorService pool = DirectIOPrefetchExecutor.executor();
+        if (pool == null) {
+            // No pool before the plugin's createComponents, as in unit tests that build inputs without a node. The ranges
+            // stay unclaimed, and each is read whole here when reached, as after a rejection.
+            return;
+        }
+        try {
+            for (final PrefetchRangeTask range : batch) {
+                if (range.covers(absolute) == false) {
+                    pool.execute(range);
+                }
+            }
+        } catch (RejectedExecutionException e) {
+            // The queue is full, or the node is stopping. The ranges not submitted are read here when reached, and the
+            // pool's rejected count in the node stats shows how often this happens.
+            log.debug(
+                "The Direct I/O read pool rejected a prefetch of {}; the rest of the batch is read when reached: {}",
+                file.path(),
+                e.getMessage()
+            );
+        }
+    }
+
+    private PrefetchRangeTask hintedRange(final long absolute) {
+        for (final PrefetchRangeTask range : batch) {
+            if (range.covers(absolute)) {
+                return range;
+            }
+        }
+        return null;
+    }
+
+    // Reads a hinted range here if no pool thread claimed it, else uses the pool thread's bytes.
+    private int readHinted(final PrefetchRangeTask range, final long absolute) throws IOException {
+        if (range.claim()) {
+            // Only run completes a range's future, so a range this thread claimed must leave the batch, or a later read
+            // inside it would lose the claim and wait in get() for good.
+            batch.remove(range);
+            // At least bufferSize, as readThroughWindow reads, so a one-byte hint, such as IndexedDISI's, reads as much as
+            // a read with no hint.
+            return readIntoWindow(window(), range.start, Math.max(range.length, bufferSize), absolute);
+        }
+        try {
+            return useStagedBuffer(range, range.get(), absolute);
+        } catch (InterruptedException e) {
+            // Keep the flag. A channel read on an interrupted thread closes the channel, so unless the window holds the
+            // byte, the read below fails over to the original input, as any read on an interrupted thread does.
+            Thread.currentThread().interrupt();
+            dropBatch();
+            return readThroughWindow(absolute);
+        } catch (ExecutionException e) {
+            // The read that called fill marks the file failed and reads the request again through the original input.
+            throw new IOException("Direct I/O read of " + file.path() + " at " + range.start + " failed on the read pool", e.getCause());
+        }
+    }
+
+    // A read no hinted range covers: from the window if it holds the byte, else one aligned read of the input's buffer size.
+    private int readThroughWindow(final long absolute) throws IOException {
         final DirectIOWindow window = window();
         buffer = window.buffer(bufferSize, file.blockSize());
         final int inWindow = window.indexOf(id, absolute);
@@ -306,8 +397,24 @@ public final class DirectIOVectorIndexInput extends IndexInput {
             bufferValid = window.valid();
             return inWindow;
         }
-        final long alignedStart = file.alignDown(absolute);
-        buffer.clear().limit(bufferSize);
+        return readIntoWindow(window, file.alignDown(absolute), bufferSize, absolute);
+    }
+
+    private int useStagedBuffer(final PrefetchRangeTask range, final ByteBuffer staged, final long absolute) throws IOException {
+        final int index = (int) (absolute - range.start);
+        if (index >= staged.limit()) {
+            throw new IOException("Direct I/O read of " + file.path() + " at " + range.start + " returned " + staged.limit());
+        }
+        buffer = staged;
+        bufferValid = staged.limit();
+        return index;
+    }
+
+    // One aligned positional read into a window, and the index of the byte at an absolute offset in it.
+    private int readIntoWindow(final DirectIOWindow window, final long alignedStart, final int bytes, final long absolute)
+        throws IOException {
+        buffer = window.buffer(bytes, file.blockSize());
+        buffer.clear().limit(bytes);
         window.clear();
         bufferValid = 0;
         final int read = file.read(buffer, alignedStart);
@@ -325,10 +432,10 @@ public final class DirectIOVectorIndexInput extends IndexInput {
         return index;
     }
 
-    // A random reader reads through its thread's window, a sequential one through its own.
+    // A random reader reads through one of its thread's two windows, a sequential one through its own.
     private DirectIOWindow window() {
         if (sequential == false) {
-            return DirectIOWindow.ofThread();
+            return DirectIOWindow.forReader(id);
         }
         if (ownWindow == null) {
             ownWindow = new DirectIOWindow();
@@ -402,7 +509,43 @@ public final class DirectIOVectorIndexInput extends IndexInput {
     @Override
     public void prefetch(final long prefetchOffset, final long prefetchLength) throws IOException {
         ensureOpen();
-        // A blocking read on the calling thread would be a read, not a hint.
+        Objects.checkFromIndexSize(prefetchOffset, prefetchLength, length);
+        if (file.hasFailed()) {
+            dropBatch();
+            originalInput.prefetch(prefetchOffset, prefetchLength);
+            return;
+        }
+        if (hintsPending == false) {
+            // The first hint after a read starts a new batch, and drops what the last one left unread.
+            dropBatch();
+            hintsPending = true;
+        }
+        if (prefetchLength == 0) {
+            return; // holds nothing, but still ended the last batch, as any hint does
+        }
+        final long start = file.alignDown(offset + prefetchOffset);
+        final long span = file.alignUp(offset + prefetchOffset + prefetchLength) - start;
+        // PrefetchHelper's groups span at most MAX_RANGE_BYTES, which aligned covers at most one more block.
+        if (span <= MAX_RANGE_BYTES + file.blockSize() && batchBytes + span <= MAX_BATCH_BYTES) {
+            batchBytes += span;
+            batch.add(new PrefetchRangeTask(file, start, (int) span));
+        } else {
+            log.debug(
+                "Direct I/O prefetch of {} at aligned offset {} for {} bytes is not held, past the {} byte range or {} byte batch limit",
+                file.path(),
+                start,
+                span,
+                MAX_RANGE_BYTES + file.blockSize(),
+                MAX_BATCH_BYTES
+            );
+        }
+    }
+
+    // Claims every range, so a queued one never runs. A range a pool thread is reading finishes and is discarded.
+    private void dropBatch() {
+        batch.forEach(PrefetchRangeTask::claim);
+        batch.clear();
+        batchBytes = 0;
     }
 
     @Override
@@ -413,6 +556,7 @@ public final class DirectIOVectorIndexInput extends IndexInput {
     @Override
     public void close() throws IOException {
         closed = true;
+        dropBatch();
         buffer = null;
         ownWindow = null;
     }
