@@ -20,6 +20,7 @@ import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.util.VectorUtil;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
 import org.opensearch.knn.KNNTestCase;
@@ -127,21 +128,51 @@ public class KNN1040HnswHalfFloatVectorsFormatComponentTests extends KNNTestCase
         }
     }
 
+    /**
+     * Same search over an {@link MMapDirectory} with 1 KiB chunks, so the field's slice of the .vec file starts inside
+     * the first chunk and spans several. Search scores the FP16 vectors natively from their mapped addresses.
+     */
+    @SneakyThrows
+    public void testSearch_whenVectorDataSpansMmapChunks_thenScoresMatchEuclidean() {
+        final int numDocs = 500;
+        final int k = 10;
+        try (Directory dir = new MMapDirectory(createTempDir(), 1 << 10)) {
+            final float[][] vectors = indexFloatDocs(dir, VectorSimilarityFunction.EUCLIDEAN, numDocs);
+
+            try (DirectoryReader reader = DirectoryReader.open(dir)) {
+                final IndexSearcher searcher = new IndexSearcher(reader);
+                final float[] query = vectors[2];
+
+                final TopDocs topDocs = searcher.search(new KnnFloatVectorQuery(FIELD_NAME, query, k), k);
+
+                assertEquals(k, topDocs.scoreDocs.length);
+                for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
+                    final float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, roundTripFp16(vectors[scoreDoc.doc]));
+                    assertEquals("score mismatch for doc " + scoreDoc.doc, expected, scoreDoc.score, 1e-3f);
+                }
+            }
+        }
+    }
+
     private float[][] indexFloatDocs(final Directory dir) throws Exception {
         return indexFloatDocs(dir, VectorSimilarityFunction.EUCLIDEAN);
     }
 
     private float[][] indexFloatDocs(final Directory dir, final VectorSimilarityFunction similarity) throws Exception {
+        return indexFloatDocs(dir, similarity, NUM_DOCS);
+    }
+
+    private float[][] indexFloatDocs(final Directory dir, final VectorSimilarityFunction similarity, final int numDocs) throws Exception {
         final Codec codec = new UnitTestCodec(KNN1040HnswHalfFloatVectorsFormat::new);
         final IndexWriterConfig iwc = newIndexWriterConfig().setCodec(codec);
-        float[][] vectors = generateVectors(NUM_DOCS);
+        float[][] vectors = generateVectors(numDocs);
         if (similarity == VectorSimilarityFunction.COSINE) {
             for (int i = 0; i < vectors.length; i++) {
                 vectors[i] = VectorUtil.l2normalize(vectors[i]);
             }
         }
         try (IndexWriter writer = new IndexWriter(dir, iwc)) {
-            for (int i = 0; i < NUM_DOCS; i++) {
+            for (int i = 0; i < numDocs; i++) {
                 final Document doc = new Document();
                 doc.add(new KnnFloatVectorField(FIELD_NAME, vectors[i], similarity));
                 writer.addDocument(doc);
