@@ -233,6 +233,93 @@ TEST_P(SqSearchKernelTest, KernelsNeverReadOutsideTheCodes) {
 }
 #endif  // KNN_SQ_SEARCH_TEST_HAS_MMAP
 
+// Minimal sq_format.h-style format over records laid out back to back. readDataCorrections reports in `ax` whether the
+// record pointer belongs to the id, and the epilogue passes the dot product through only then, so a score equals the
+// reference dot product exactly when scoreLuceneSqMultiBit pairs each dot product with the right record.
+struct TestFormat {
+    uint8_t* base;
+    int64_t stride;
+    bool prefetch;  // what prefetchRecords reports, so both bulk-loop paths run
+
+    void getVectorPointersInBulk(uint8_t* vectors[], int32_t* internalVectorIds, const int32_t numVectors) const {
+        for (int32_t k = 0; k < numVectors; ++k) {
+            vectors[k] = getVectorPointer(internalVectorIds[k]);
+        }
+    }
+    uint8_t* getVectorPointer(const int32_t internalVectorId) const { return base + internalVectorId * stride; }
+    int32_t recordBytes() const { return static_cast<int32_t>(stride); }
+    bool prefetchRecords() const { return prefetch; }
+    // nullptr for every third id to cover the skip path.
+    const uint8_t* prefetchAddress(const int32_t internalVectorId) const {
+        return internalVectorId % 3 == 0 ? nullptr : getVectorPointer(internalVectorId);
+    }
+    void readDataCorrections(const uint8_t* dataVec, const int32_t internalVectorId, float& ax, float& lx,
+                             float& additional, float& x1) const {
+        ax = dataVec == getVectorPointer(internalVectorId) ? 1.0f : 0.0f;
+        lx = additional = x1 = 0.0f;
+    }
+};
+
+struct TestEpilogue {
+    float finish(const float ax, float, float, float, const float dot) const { return ax == 1.0f ? dot : -1.0f; }
+};
+
+TEST_P(SqSearchKernelTest, BulkScoringMatchesReference) {
+    // Every implementation through its bulk loop (bits set by resolveSqSearchKernel) and through the function pointers
+    // (bits cleared), with and without record prefetching, for 0..19 records so the 8-, 4- and 1-record batches all run
+    // and for 64, 65 and 130 records so calls span several bulk-loop chunks, at lengths around the SIMD steps.
+    const int32_t bits = GetParam();
+    std::mt19937 rng(13);
+    constexpr int32_t kRecords = 23;
+    for (int32_t n : {1, 15, 16, 17, 63, 64, 65, 128, 384, 385}) {
+        std::vector<uint8_t> q(queryBytes(bits, n));
+        fill(q, bits == 4, false, rng);
+        const int64_t stride = docBytes(bits, n) + 16;  // code bytes, then room for the corrections
+        std::vector<uint8_t> records(kRecords * stride);
+        fill(records, false, false, rng);
+        TestFormat format{records.data(), stride, false};
+        uint64_t expected[kRecords];
+        for (int32_t r = 0; r < kRecords; ++r) {
+            expected[r] = referenceDot(bits, q.data(), format.getVectorPointer(r), n);
+        }
+        for (SqSearchImpl impl : kAllImpls) {
+            SqSearchKernel kernel;
+            if (!resolveSqSearchKernel(bits, impl, kernel)) {
+                continue;
+            }
+            ASSERT_EQ(kernel.bits, bits);
+            SqSearchKernel pointersOnly = kernel;
+            pointersOnly.bits = 0;
+            std::vector<int32_t> counts;
+            for (int32_t c = 0; c < 20; ++c) {
+                counts.push_back(c);
+            }
+            for (int32_t c : {64, 65, 130}) {
+                counts.push_back(c);
+            }
+            for (const bool prefetch : {false, true}) {
+                format.prefetch = prefetch;
+                for (const int32_t numVectors : counts) {
+                    std::vector<int32_t> ids(numVectors);
+                    for (auto& id : ids) {
+                        id = static_cast<int32_t>(rng() % kRecords);
+                    }
+                    for (const SqSearchKernel* k : {&kernel, &pointersOnly}) {
+                        std::vector<float> scores(numVectors, -2.0f);
+                        scoreLuceneSqMultiBit(format, TestEpilogue{}, *k, q.data(), n, ids.data(), scores.data(), numVectors);
+                        const std::string where = std::string("impl=") + sqSearchImplName(kernel.impl) + " bits="
+                            + std::to_string(bits) + " n=" + std::to_string(n) + " records=" + std::to_string(numVectors)
+                            + (k == &kernel ? " bulk loop" : " function pointers") + (prefetch ? " prefetch" : "");
+                        for (int32_t j = 0; j < numVectors; ++j) {
+                            ASSERT_EQ(scores[j], static_cast<float>(expected[ids[j]])) << where << " j=" << j;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(Bits, SqSearchKernelTest, ::testing::Values(2, 4),
                          [](const ::testing::TestParamInfo<int32_t>& info) { return "B" + std::to_string(info.param); });
 
