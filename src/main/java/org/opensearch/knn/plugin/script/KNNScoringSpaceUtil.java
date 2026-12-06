@@ -18,6 +18,7 @@ import java.util.Base64;
 
 import static org.opensearch.index.mapper.NumberFieldMapper.NumberType.LONG;
 import static org.opensearch.knn.common.KNNValidationUtil.validateByteVectorValue;
+import static org.opensearch.knn.common.KNNValidationUtil.validateFloatVectorValue;
 
 /**
  * Utility class for KNNScoringSpace
@@ -127,6 +128,10 @@ public class KNNScoringSpaceUtil {
                 float value = tmp.get(i).floatValue();
                 if (VectorDataType.BYTE == vectorDataType || VectorDataType.BINARY == vectorDataType) {
                     validateByteVectorValue(value, vectorDataType);
+                } else {
+                    // Float path: reject NaN/Infinity, the same as the knn query path and the byte path above, so a
+                    // knn_score query vector can't carry a non-finite value into scoring.
+                    validateFloatVectorValue(value);
                 }
                 primitiveVector[i] = value;
             }

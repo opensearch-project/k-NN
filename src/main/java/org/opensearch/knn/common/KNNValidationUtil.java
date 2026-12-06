@@ -38,6 +38,21 @@ public class KNNValidationUtil {
     }
 
     /**
+     * Validate every component of a float vector, rejecting a vector that contains a NaN or infinite value. A null
+     * vector is left to the caller's own null handling.
+     *
+     * @param vector float vector
+     */
+    public static void validateFloatVectorValue(float[] vector) {
+        if (vector == null) {
+            return;
+        }
+        for (float value : vector) {
+            validateFloatVectorValue(value);
+        }
+    }
+
+    /**
      * Validate the float vector value in the byte range if it is a finite number,
      * with no decimal values and in the byte range of [-128 to 127]. If not throw IllegalArgumentException.
      *

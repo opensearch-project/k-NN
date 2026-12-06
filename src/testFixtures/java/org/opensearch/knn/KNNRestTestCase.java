@@ -2895,6 +2895,26 @@ public class KNNRestTestCase extends ODFERestTestCase {
     }
 
     /**
+     * Returns true when the BWC old cluster can create and index into an nmslib index set through the top-level
+     * "engine" mapping parameter with no "method" block. The top-level "engine" parameter was added in V_3_3_0 and
+     * the reject was introduced in {@link org.opensearch.knn.common.KNNConstants#TOP_LEVEL_ENGINE_RESTRICTION_VERSION}.
+     * The lower bound is V_3_10_0 rather than V_3_3_0 because before 3.10.0 a native nmslib index build can free the
+     * off-heap vectors twice and crash the node's JVM (#3621), which takes the old cluster down mid-test.
+     */
+    protected boolean isTopLevelNmslibPermittedOnOldCluster(final Optional<String> bwcVersion) {
+        if (bwcVersion.isEmpty()) {
+            return false;
+        }
+        String versionString = bwcVersion.get();
+        if (versionString.endsWith("-SNAPSHOT")) {
+            versionString = versionString.substring(0, versionString.length() - 9);
+        }
+        final Version version = Version.fromString(versionString);
+        return version.onOrAfter(Version.V_3_10_0)
+            && version.before(org.opensearch.knn.common.KNNConstants.TOP_LEVEL_ENGINE_RESTRICTION_VERSION);
+    }
+
+    /**
      * Generates a random lowercase string with length between MIN_CODE_UNITS and MAX_CODE_UNITS.
      * This method is used for test fixtures to generate random string values that can be used
      * as identifiers, names, or other string-based test data.
