@@ -8,14 +8,19 @@ package org.opensearch.knn.index.remote;
 import java.util.Locale;
 
 import lombok.Setter;
+import lombok.extern.log4j.Log4j2;
 import org.apache.commons.lang3.StringUtils;
+import org.opensearch.action.bulk.BackoffPolicy;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.knn.index.codec.nativeindex.IndexBuildAbortedException;
 import org.opensearch.remoteindexbuild.client.RemoteIndexClient;
+import org.opensearch.remoteindexbuild.client.RemoteIndexThrottledException;
 import org.opensearch.remoteindexbuild.model.RemoteBuildStatusRequest;
 import org.opensearch.remoteindexbuild.model.RemoteBuildStatusResponse;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Iterator;
 import java.util.Random;
 import java.util.function.Supplier;
 
@@ -23,15 +28,25 @@ import static org.opensearch.knn.index.KNNSettings.getRemoteBuildClientPollInter
 import static org.opensearch.knn.index.KNNSettings.getRemoteBuildClientTimeout;
 import static org.opensearch.knn.plugin.stats.KNNRemoteIndexBuildValue.STATUS_REQUEST_FAILURE_COUNT;
 import static org.opensearch.knn.plugin.stats.KNNRemoteIndexBuildValue.STATUS_REQUEST_SUCCESS_COUNT;
+import static org.opensearch.knn.plugin.stats.KNNRemoteIndexBuildValue.STATUS_REQUEST_THROTTLED_COUNT;
 
 /**
  * Implementation of a {@link RemoteIndexWaiter} that awaits the vector build by polling.
+ * <p>
+ * While the build is running the poller asks for status every {@code pollInterval}. If the service throttles a status
+ * request (HTTP 429/503, surfaced as {@link RemoteIndexThrottledException}) the poller waits the server's Retry-After
+ * if one was sent, otherwise follows {@link BackoffPolicy#exponentialEqualJitterBackoff} from the poll interval up to
+ * {@code maxBackoffInterval}, and then polls again. A successful status response resets the backoff. Polling ends at
+ * the client timeout.
  */
+@Log4j2
 public class RemoteIndexPoller implements RemoteIndexWaiter {
     // The poller waits KNN_REMOTE_BUILD_CLIENT_POLL_INTERVAL * INITIAL_DELAY_FACTOR before sending the first status request
     private static final int INITIAL_DELAY_FACTOR = 3;
     private static final double JITTER_LOWER = 0.8;
     private static final double JITTER_UPPER = 1.2;
+    /** Upper bound of the backed-off poll interval; the usual largest Retry-After a service asks for. */
+    static final long MAX_BACKOFF_INTERVAL_MILLIS = 60_000;
     public static final String TASK_STATUS = "task_status";
     public static final String FILE_NAME = "file_name";
     public static final String RUNNING_INDEX_BUILD = "RUNNING_INDEX_BUILD";
@@ -46,6 +61,8 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
     private long timeout; // Timeout in nanoseconds, to use same units as System.nanoTime().
     @Setter
     private long pollInterval; // Poll interval in milliseconds
+    private final long maxBackoffInterval; // Upper bound of the backed-off poll interval in milliseconds
+    private final BackoffPolicy backoffPolicy;
 
     /**
      * @param client         the remote index client used to check build status
@@ -58,6 +75,8 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
         this.random = new Random();
         this.timeout = getRemoteBuildClientTimeout().getNanos();
         this.pollInterval = getRemoteBuildClientPollInterval().getMillis();
+        this.maxBackoffInterval = Math.max(this.pollInterval, MAX_BACKOFF_INTERVAL_MILLIS);
+        this.backoffPolicy = BackoffPolicy.exponentialEqualJitterBackoff(this.pollInterval, this.maxBackoffInterval);
     }
 
     /**
@@ -79,6 +98,7 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
         // TODO tune default based on benchmarking
         sleepWithJitter(pollInterval * INITIAL_DELAY_FACTOR);
 
+        Iterator<TimeValue> backoffDelays = backoffPolicy.iterator();
         while (System.nanoTime() - startTime < timeout) {
             if (isMergeAborted.get()) {
                 throw new IndexBuildAbortedException("Merge aborted during remote index build");
@@ -86,11 +106,16 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
             RemoteBuildStatusResponse remoteBuildStatusResponse;
             try {
                 remoteBuildStatusResponse = client.getBuildStatus(remoteBuildStatusRequest);
+            } catch (RemoteIndexThrottledException e) {
+                // The job is still queued or running on the service; wait and poll again
+                backOff(e, remoteBuildStatusRequest.getJobId(), backoffDelays);
+                continue;
             } catch (IOException e) {
                 STATUS_REQUEST_FAILURE_COUNT.increment();
                 throw e;
             }
             STATUS_REQUEST_SUCCESS_COUNT.increment();
+            backoffDelays = backoffPolicy.iterator();
             String taskStatus = remoteBuildStatusResponse.getTaskStatus();
             if (StringUtils.isBlank(taskStatus)) {
                 throw new IOException(String.format(Locale.ROOT, "Invalid response format, missing %s", TASK_STATUS));
@@ -125,6 +150,19 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
                 timeoutDuration.toMinutesPart()
             )
         );
+    }
+
+    /**
+     * Counts a throttled status response and sleeps before the next one: the server's Retry-After if it sent one,
+     * otherwise the next step of the exponential backoff. Either way the delay stays between the poll interval and
+     * {@code maxBackoffInterval}.
+     */
+    private void backOff(RemoteIndexThrottledException e, String jobId, Iterator<TimeValue> backoffDelays) throws InterruptedException {
+        STATUS_REQUEST_THROTTLED_COUNT.increment();
+        long delay = e.getRetryAfterMillis() != null ? e.getRetryAfterMillis() : backoffDelays.next().millis();
+        delay = Math.max(pollInterval, Math.min(delay, maxBackoffInterval));
+        log.debug("Status request for job {} throttled ({}), backing off for {} ms", jobId, e.getStatusCode(), delay);
+        Thread.sleep(delay);
     }
 
     /**
