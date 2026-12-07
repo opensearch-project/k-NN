@@ -133,7 +133,7 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
                     String errorMessage = remoteBuildStatusResponse.getErrorMessage();
                     Duration d = Duration.ofNanos(System.nanoTime() - startTime);
                     throw new InterruptedException(
-                        String.format(Locale.ROOT, "Remote index build failed after %d minutes. %s", d.toMinutesPart(), errorMessage)
+                        String.format(Locale.ROOT, "Remote index build failed after %d minutes. %s", d.toMinutes(), errorMessage)
                     );
                 }
                 case RUNNING_INDEX_BUILD -> sleepWithJitter(pollInterval);
@@ -146,8 +146,8 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
             String.format(
                 Locale.ROOT,
                 "Remote index build timed out after %d minutes, timeout is set to %d minutes. Falling back to CPU build",
-                waitedDuration.toMinutesPart(),
-                timeoutDuration.toMinutesPart()
+                waitedDuration.toMinutes(),
+                timeoutDuration.toMinutes()
             )
         );
     }
