@@ -162,16 +162,12 @@ namespace knn_jni::simd::similarity_function {
     // the second, and so on, so each record's first lines arrive first and the memory system works on many records at
     // once. Records need not start on a line boundary, so the line holding each record's last byte is prefetched too.
 #if defined(KNN_SQ_SEARCH_X86)
-    // One software prefetch: Locality 3 = prefetcht0 (into L1), else prefetcht1 (into L2). Issued as volatile asm because
-    // GCC treats __builtin_prefetch as free of side effects and deletes loops that only prefetch (GCC 13 at -O2 and -O3
-    // for the two-loop nest below).
+    // One software prefetch: Locality 3 = prefetcht0 (into L1), else prefetcht1 (into L2). _mm_prefetch, not
+    // __builtin_prefetch: GCC 13 at -O2/-O3 deletes the prefetch-only loops below when built on the generic builtin, but
+    // not on _mm_prefetch, which GCC implements with __builtin_ia32_prefetch.
     template <int Locality>
     static inline void sqSearchPrefetch(const uint8_t* address) {
-        if constexpr (Locality == 3) {
-            __asm__ volatile("prefetcht0 %0" : : "m"(*address));
-        } else {
-            __asm__ volatile("prefetcht1 %0" : : "m"(*address));
-        }
+        _mm_prefetch(reinterpret_cast<const char*>(address), Locality == 3 ? _MM_HINT_T0 : _MM_HINT_T1);
     }
 
     template <int Locality>
