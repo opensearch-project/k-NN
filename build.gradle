@@ -433,6 +433,11 @@ integTest {
     systemProperty("password", password)
     systemProperty("test.exhaustive", System.getProperty("test.exhaustive"))
 
+    filter {
+        // Needs a second cluster, so it runs in integTestMultiCluster
+        excludeTestsMatching "org.opensearch.knn.index.RestoreToNewClusterIT"
+    }
+
     doFirst {
         // Tell the test JVM if the cluster JVM is running under a debugger so that tests can
         // use longer timeouts for requests.
@@ -483,6 +488,48 @@ testClusters.integTest {
     final testSnapshotFolder = file("${buildDir}/testSnapshotFolder")
     testSnapshotFolder.mkdirs()
     setting 'path.repo', "${buildDir}/testSnapshotFolder"
+}
+
+// Cluster B: a second, empty cluster. It uses the same snapshot folder (path.repo) as cluster A, so it can read A's snapshots.
+testClusters.register('integTestSecondCluster')
+
+// Runs the tests that need two clusters: this task's own cluster (A) and integTestSecondCluster (B).
+task integTestMultiCluster(type: RestIntegTestTask) {
+    if (integTestDependOnJniLib) {
+        dependsOn buildNmslib
+        dependsOn buildJniLib
+    }
+    useCluster testClusters.integTestSecondCluster
+    systemProperty 'tests.security.manager', 'false'
+    systemProperty 'java.io.tmpdir', opensearch_tmp_dir.absolutePath
+    systemProperty "java.library.path", "$rootDir/jni/release"
+    systemProperty "tests.path.repo", "${buildDir}/testSnapshotFolder"
+    systemProperty('project.root', project.rootDir.absolutePath)
+    systemProperty 'cluster.number_of_nodes', "${_numNodes}"
+    nonInputProperties.systemProperty('tests.second_cluster', "${-> testClusters.integTestSecondCluster.allHttpSocketURI.join(',')}")
+    // setIncludes rather than a filter, because CI test sharding replaces the filter's patterns
+    setIncludes(['org/opensearch/knn/index/RestoreToNewClusterIT.class'])
+    doFirst {
+        getClusters().forEach { cluster ->
+            cluster.waitForAllConditions()
+        }
+    }
+}
+check.dependsOn integTestMultiCluster
+
+// Both clusters run without security: security 2.19 has no restore allowlist (plugins.security.system_indices.restore.indices),
+// so only the super admin can restore the model index.
+[testClusters.integTestMultiCluster, testClusters.integTestSecondCluster].each { cluster ->
+    cluster.testDistribution = "ARCHIVE"
+    cluster.plugin(project.tasks.bundlePlugin.archiveFile)
+    if (Os.isFamily(Os.FAMILY_WINDOWS)) {
+        // Add the paths of built JNI libraries and its dependent libraries to PATH variable in System variables
+        cluster.environment('PATH', System.getenv('PATH') + ";$rootDir/jni/release" + ";$rootDir/src/main/resources/windowsDependencies")
+    }
+    // Cluster shrink exception thrown if we try to set numberOfNodes to 1, so only apply if > 1
+    if (_numNodes > 1) cluster.numberOfNodes = _numNodes
+    cluster.systemProperty("java.library.path", "$rootDir/jni/release")
+    cluster.setting 'path.repo', "${buildDir}/testSnapshotFolder"
 }
 
 task integTestRemote(type: RestIntegTestTask) {
