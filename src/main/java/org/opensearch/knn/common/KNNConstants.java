@@ -237,6 +237,10 @@ public class KNNConstants {
     // before this version may have engine=lucene persisted in their flat mapping — they must
     // continue to load without error. New indices reject any engine setting on flat.
     public static final Version FLAT_METHOD_ENGINE_AGNOSTIC_VERSION = Version.V_3_9_0;
+    // Version gate for rejecting a restricted engine (nmslib) when the field has no "method" block and the engine
+    // comes from the top-level "engine" parameter. Indices created before this version through that path were not
+    // rejected and use the engine on disk, so they must continue to load without error.
+    public static final Version TOP_LEVEL_ENGINE_RESTRICTION_VERSION = Version.V_3_11_0;
     public static final int MIN_DIMENSIONS_FOR_REMOTE_INDEX_BUILD = 64;
 
     // Version gate for accepting SQ 2-bit / 4-bit (x16 / x8) on the Lucene HNSW method. Indices

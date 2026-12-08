@@ -18,6 +18,9 @@ import org.opensearch.knn.search.processor.mmr.MMRKnnQueryTransformer;
 import org.opensearch.knn.search.processor.mmr.MMRQueryTransformer;
 import org.opensearch.plugins.ExtensiblePlugin;
 
+import org.opensearch.action.search.ClearScrollAction;
+import org.opensearch.action.search.SearchScrollAction;
+
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.util.List;
@@ -99,7 +102,13 @@ public class KNNPluginTests extends KNNTestCase {
             Map<String, Object> permissions = parser.map();
             assertEquals(Set.of("cluster_permissions"), permissions.keySet());
             assertEquals(
-                Set.of(UpdateModelMetadataAction.NAME, UpdateModelGraveyardAction.NAME, RemoveModelFromCacheAction.NAME),
+                Set.of(
+                    UpdateModelMetadataAction.NAME,
+                    UpdateModelGraveyardAction.NAME,
+                    RemoveModelFromCacheAction.NAME,
+                    SearchScrollAction.NAME,
+                    ClearScrollAction.NAME
+                ),
                 Set.copyOf((List<?>) permissions.get("cluster_permissions"))
             );
         }

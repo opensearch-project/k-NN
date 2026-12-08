@@ -10,3 +10,7 @@ cluster_permissions:
   - "cluster:admin/knn_update_model_metadata_action"
   - "cluster:admin/knn_update_model_graveyard_action"
   - "cluster:admin/knn_remove_model_from_cache_action"
+  # The restore reconciler reads the restored model index page by page; the security plugin classifies
+  # scroll and clear scroll as cluster permissions because a scroll id names no index.
+  - "indices:data/read/scroll"
+  - "indices:data/read/scroll/clear"
