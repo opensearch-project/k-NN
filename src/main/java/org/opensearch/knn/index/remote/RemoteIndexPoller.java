@@ -34,7 +34,7 @@ import static org.opensearch.knn.plugin.stats.KNNRemoteIndexBuildValue.STATUS_RE
  * Implementation of a {@link RemoteIndexWaiter} that awaits the vector build by polling.
  * <p>
  * While the build is running the poller asks for status every {@code pollInterval}. If the service throttles a status
- * request (HTTP 429/503, surfaced as {@link RemoteIndexThrottledException}) the poller waits the server's Retry-After
+ * request (HTTP 429, surfaced as {@link RemoteIndexThrottledException}) the poller waits the server's Retry-After
  * if one was sent, otherwise follows {@link BackoffPolicy#exponentialEqualJitterBackoff} from the poll interval up to
  * {@code maxBackoffInterval}, and then polls again. A successful status response resets the backoff. Polling ends at
  * the client timeout.
@@ -156,13 +156,26 @@ public class RemoteIndexPoller implements RemoteIndexWaiter {
      * Counts a throttled status response and sleeps before the next one: the server's Retry-After if it sent one,
      * otherwise the next step of the exponential backoff. Either way the delay stays between the poll interval and
      * {@code maxBackoffInterval}.
+     * <p>
+     * The exponential steps are already jittered by {@link BackoffPolicy}. A Retry-After is jittered upwards only
+     * (1.0x to {@value #JITTER_UPPER}x) so that merges throttled together do not wake together, and none of them
+     * retries before the server asked.
      */
     private void backOff(RemoteIndexThrottledException e, String jobId, Iterator<TimeValue> backoffDelays) throws InterruptedException {
         STATUS_REQUEST_THROTTLED_COUNT.increment();
-        long delay = e.getRetryAfterMillis() != null ? e.getRetryAfterMillis() : backoffDelays.next().millis();
+        long delay = e.getRetryAfterMillis() != null ? jitterUpwards(e.getRetryAfterMillis()) : backoffDelays.next().millis();
         delay = Math.max(pollInterval, Math.min(delay, maxBackoffInterval));
         log.debug("Status request for job {} throttled ({}), backing off for {} ms", jobId, e.getStatusCode(), delay);
         Thread.sleep(delay);
+    }
+
+    /**
+     * Spreads a server-provided delay between 1.0x and {@value #JITTER_UPPER}x so that merges throttled together do
+     * not wake together, without ever retrying before the server asked.
+     */
+    private long jitterUpwards(long delayMillis) {
+        double factor = 1 + random.nextDouble() * (JITTER_UPPER - 1);
+        return (long) (delayMillis * factor);
     }
 
     /**

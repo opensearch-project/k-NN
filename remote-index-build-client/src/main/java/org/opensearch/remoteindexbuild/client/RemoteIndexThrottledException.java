@@ -12,12 +12,12 @@ import org.apache.hc.core5.http.HttpResponse;
 
 import java.io.IOException;
 
-import static org.apache.hc.core5.http.HttpStatus.SC_SERVICE_UNAVAILABLE;
 import static org.apache.hc.core5.http.HttpStatus.SC_TOO_MANY_REQUESTS;
 
 /**
- * Thrown when the remote build service throttles a request (HTTP 429 or 503). Carries the server's Retry-After, if
- * any, so the caller knows how long to wait before retrying.
+ * Thrown when the remote build service throttles a request (HTTP 429). Carries the server's Retry-After, if any, so
+ * the caller knows how long to wait before retrying. Other 5xx responses are not throttling: they say nothing about
+ * the job and keep the regular failure path.
  */
 @Log4j2
 @Getter
@@ -43,10 +43,10 @@ public class RemoteIndexThrottledException extends IOException {
     }
 
     /**
-     * @return true if the status code means the request was throttled and can be retried later
+     * @return true if the status code means the request was throttled: the job is fine, the caller polls too fast
      */
     public static boolean isThrottled(int statusCode) {
-        return statusCode == SC_TOO_MANY_REQUESTS || statusCode == SC_SERVICE_UNAVAILABLE;
+        return statusCode == SC_TOO_MANY_REQUESTS;
     }
 
     private static Long retryAfterMillis(HttpResponse response) {

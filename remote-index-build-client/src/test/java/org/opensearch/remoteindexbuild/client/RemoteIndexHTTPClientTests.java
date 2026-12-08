@@ -116,11 +116,19 @@ public class RemoteIndexHTTPClientTests extends OpenSearchSingleNodeTestCase {
     }
 
     public void testGetBuildStatus_whenServerError_thenThrowsPlainIOException() throws IOException {
+        assertServerErrorIsNotThrottling(500);
+    }
+
+    public void testGetBuildStatus_whenServiceUnavailable_thenThrowsPlainIOException() throws IOException {
+        assertServerErrorIsNotThrottling(503);
+    }
+
+    private void assertServerErrorIsNotThrottling(int statusCode) throws IOException {
         CloseableHttpClient mockHttpClient = mock(CloseableHttpClient.class);
         RemoteIndexHTTPClient client = new RemoteIndexHTTPClient(MOCK_ENDPOINT, mockHttpClient);
 
         ClassicHttpResponse serverError = mock(ClassicHttpResponse.class);
-        when(serverError.getCode()).thenReturn(500);
+        when(serverError.getCode()).thenReturn(statusCode);
         when(mockHttpClient.execute(any(HttpGet.class), any(HttpClientResponseHandler.class))).thenAnswer(invocation -> {
             HttpClientResponseHandler<?> handler = invocation.getArgument(1);
             return handler.handleResponse(serverError);
