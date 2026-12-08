@@ -211,6 +211,10 @@ final class DirectIOFile implements Closeable {
         return absolute - Math.floorMod(absolute, (long) blockSize);
     }
 
+    long alignUp(final long absolute) {
+        return alignDown(absolute + blockSize - 1);
+    }
+
     int read(final ByteBuffer target, final long position) throws IOException {
         return channel.read(target, position);
     }
