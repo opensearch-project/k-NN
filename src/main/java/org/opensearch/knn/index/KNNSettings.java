@@ -138,6 +138,10 @@ public class KNNSettings {
     public static final String INDEX_KNN_DIRECT_IO_RESCORE_ENABLED = "index.knn.direct_io.rescore.enabled";
     public static final boolean INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE = false;
 
+    // Whether the system-generated knn_default_excludes search processor strips this index's knn_vector fields from _source.
+    public static final String INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE = "index.knn.exclude_vectors_from_source";
+    public static final boolean INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_DEFAULT_VALUE = true;
+
     /**
      * Default setting values
      *
@@ -200,6 +204,19 @@ public class KNNSettings {
     public static final Setting<Boolean> INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_SETTING = Setting.boolSetting(
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED,
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE,
+        IndexScope,
+        Dynamic
+    );
+
+    /**
+     * Controls whether the system-generated {@link org.opensearch.knn.search.processor.KNNSourceExcludesProcessor}
+     * excludes this index's {@code knn_vector} fields from {@code _source} in search responses. Defaults to {@code true}.
+     * Set to {@code false} to return vectors in {@code _source} for this index without changing queries.
+     * Dynamic: the value is read from the index metadata on every search request.
+     */
+    public static final Setting<Boolean> INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING = Setting.boolSetting(
+        INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE,
+        INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_DEFAULT_VALUE,
         IndexScope,
         Dynamic
     );
@@ -792,6 +809,7 @@ public class KNNSettings {
             QUANTIZATION_STATE_CACHE_EXPIRY_TIME_MINUTES_SETTING,
             KNN_DISK_VECTOR_SHARD_LEVEL_RESCORING_DISABLED_SETTING,
             INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_SETTING,
+            INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING,
             KNN_DERIVED_SOURCE_ENABLED_SETTING,
             MEMORY_OPTIMIZED_KNN_SEARCH_MODE_SETTING,
             // Index level remote vector build settings
