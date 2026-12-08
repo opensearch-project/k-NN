@@ -36,6 +36,7 @@ import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.KNN_E
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_EF_CONSTRUCTION;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_EF_SEARCH;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_M;
+import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_SPACE_TYPE;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.REPOSITORY_TYPE;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.S3;
@@ -153,7 +154,8 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
      *     "algorithm_parameters": {
      *       "m": 14,
      *       "ef_construction": 94,
-     *       "ef_search": 89
+     *       "ef_search": 89,
+     *       "project_link_to_base_layer": false
      *     }
      *   },
      *   "skip_stored_vectors": false
@@ -228,7 +230,11 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
             + "\":89,"
             + "\""
             + METHOD_PARAMETER_M
-            + "\":14"
+            + "\":14,"
+            + "\""
+            + METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER
+            + "\":"
+            + false
             + "}"
             + "},"
             + "\""

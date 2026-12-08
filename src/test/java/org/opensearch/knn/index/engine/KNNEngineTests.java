@@ -176,6 +176,7 @@ public class KNNEngineTests extends KNNTestCase {
         assertEquals(94, hnswParams.getEfConstruction());
         assertEquals(89, hnswParams.getEfSearch());
         assertEquals(14, hnswParams.getM());
+        assertTrue(hnswParams.isProjectLinkToBaseLayer());
     }
 
     @SneakyThrows

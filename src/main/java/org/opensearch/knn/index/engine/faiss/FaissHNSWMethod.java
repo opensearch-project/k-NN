@@ -194,6 +194,8 @@ public class FaissHNSWMethod extends AbstractFaissMethod {
         builder.efConstruction(getIntegerFromMap(innerParameters, METHOD_PARAMETER_EF_CONSTRUCTION));
         builder.efSearch(getIntegerFromMap(innerParameters, METHOD_PARAMETER_EF_SEARCH));
         builder.m(getIntegerFromMap(innerParameters, METHOD_PARAMETER_M));
+        // Keeps graphs of well-separated clusters searchable; the service leaves connected graphs as they are
+        builder.projectLinkToBaseLayer(true);
         return builder.build();
     }
 
