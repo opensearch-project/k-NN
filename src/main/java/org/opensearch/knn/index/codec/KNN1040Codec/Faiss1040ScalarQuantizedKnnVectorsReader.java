@@ -15,6 +15,7 @@ import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.KnnCollector;
+import org.apache.lucene.store.DataAccessHint;
 import org.opensearch.knn.index.codec.KNN990Codec.NativeEngines990KnnVectorsReader;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -120,7 +121,8 @@ public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEngi
     @Override
     public void warmUp(final String fieldName) throws IOException {
         final ScalarQuantizedFloatVectorValues vectorValues = (ScalarQuantizedFloatVectorValues) flatVectorsReader.getFloatVectorValues(
-            fieldName
+            fieldName,
+            DataAccessHint.SEQUENTIAL
         );
         // This would mean that vectors are not present for this segment hence we should not proceed in warmup setup.
         if (vectorValues == null || vectorValues.size() == 0) {

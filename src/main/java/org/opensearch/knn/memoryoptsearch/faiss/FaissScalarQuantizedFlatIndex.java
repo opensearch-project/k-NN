@@ -12,6 +12,7 @@ import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.VectorEncoding;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.knn.memoryoptsearch.faiss.binary.FaissBinaryIndex;
 
@@ -55,6 +56,11 @@ public class FaissScalarQuantizedFlatIndex extends FaissBinaryIndex {
     @Override
     public FloatVectorValues getFloatValues(IndexInput indexInput) throws IOException {
         return flatVectorsReader.getFloatVectorValues(fieldName);
+    }
+
+    @Override
+    public FloatVectorValues getFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        return flatVectorsReader.getFloatVectorValues(fieldName, access);
     }
 
     @Override

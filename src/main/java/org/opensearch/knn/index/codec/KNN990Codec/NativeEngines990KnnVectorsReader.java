@@ -25,6 +25,7 @@ import org.apache.lucene.search.KnnCollector;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.TotalHits;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.util.Bits;
 import org.opensearch.common.UUIDs;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
@@ -318,9 +319,9 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
 
         final VectorSearcher memoryOptimizedSearcher = loadMemoryOptimizedSearcherIfRequired(fieldInfo);
         if (memoryOptimizedSearcher != null) {
-            // For quantized vectors, we should warm up .vec as well.
+            // For quantized vectors, we should warm up .vec sequentially as well.
             if (hasQuantizationConfig(fieldInfo)) {
-                WarmupUtil.readAll(flatVectorsReader.getFloatVectorValues(fieldName));
+                WarmupUtil.readAll(flatVectorsReader.getFloatVectorValues(fieldName, DataAccessHint.SEQUENTIAL));
             }
 
             // Warm up search parts

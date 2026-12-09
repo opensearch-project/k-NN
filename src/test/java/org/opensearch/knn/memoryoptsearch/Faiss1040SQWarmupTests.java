@@ -19,8 +19,11 @@ import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.index.SegmentWriteState;
 import org.apache.lucene.index.VectorEncoding;
 import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FilterDirectory;
 import org.apache.lucene.store.IOContext;
+import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.util.InfoStream;
 import org.apache.lucene.util.StringHelper;
@@ -39,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Warmup-only tests for {@link Faiss1040ScalarQuantizedKnnVectorsReader}.
@@ -149,7 +153,100 @@ public class Faiss1040SQWarmupTests extends KNNTestCase {
         }
     }
 
+    @SneakyThrows
+    public void testWarmup_usesSequentialAccessForFaissAndVec() {
+        // 600 vectors * 128 dims ensures .vec (~300 KiB) and .faiss exceed both 4 KiB and 16 KiB OS
+        // page sizes so MMapDirectory applies and tracks read advice.
+        final int dim = 128;
+        final int numDocs = 600;
+        final List<Integer> documentIds = IndexingType.DENSE.generateDocumentIds(numDocs);
+        final int maxDoc = documentIds.getLast() + 1;
+        final float[][] vectors = generateVectorsForDocs(documentIds, dim);
+
+        final Path tempDir = createTempDir("faiss1040sq_warmup_seq");
+        try (MMapDirectory rawDirectory = new MMapDirectory(tempDir)) {
+            rawDirectory.setReadAdvice(MMapDirectory.ADVISE_BY_CONTEXT);
+            final FieldInfo fieldInfo = createFieldInfo(dim);
+            final FieldInfos fieldInfos = new FieldInfos(new FieldInfo[] { fieldInfo });
+            final SegmentInfo segInfo = new SegmentInfo(
+                rawDirectory,
+                Version.LATEST,
+                Version.LATEST,
+                "_0",
+                maxDoc,
+                false,
+                false,
+                null,
+                Collections.emptyMap(),
+                StringHelper.randomId(),
+                Collections.emptyMap(),
+                null
+            );
+            final SegmentWriteState writeState = new SegmentWriteState(
+                InfoStream.NO_OUTPUT,
+                rawDirectory,
+                segInfo,
+                fieldInfos,
+                null,
+                IOContext.DEFAULT
+            );
+            final Faiss1040ScalarQuantizedKnnVectorsFormat format = new Faiss1040ScalarQuantizedKnnVectorsFormat();
+            try (KnnVectorsWriter writer = format.fieldsWriter(writeState)) {
+                @SuppressWarnings("unchecked")
+                KnnFieldVectorsWriter<float[]> fw = (KnnFieldVectorsWriter<float[]>) writer.addField(fieldInfo);
+                for (int i = 0; i < documentIds.size(); i++) {
+                    fw.addValue(documentIds.get(i), vectors[i]);
+                }
+                writer.flush(maxDoc, null);
+                writer.finish();
+            }
+
+            final Set<String> segmentFiles = new HashSet<>();
+            for (String file : rawDirectory.listAll()) {
+                if (file.startsWith("_")) {
+                    segmentFiles.add(file);
+                }
+            }
+            segInfo.setFiles(segmentFiles);
+
+            final Set<String> sequentialOpens = ConcurrentHashMap.newKeySet();
+            final Directory trackingDir = new FilterDirectory(rawDirectory) {
+                @Override
+                public IndexInput openInput(final String name, final IOContext context) throws java.io.IOException {
+                    if (context.hints().contains(DataAccessHint.SEQUENTIAL)) {
+                        sequentialOpens.add(name);
+                    }
+                    return super.openInput(name, context);
+                }
+            };
+            final SegmentReadState readState = new SegmentReadState(trackingDir, segInfo, fieldInfos, IOContext.DEFAULT);
+
+            try (KnnVectorsReader reader = format.fieldsReader(readState)) {
+                assertFalse(
+                    "Search open must not open vector data files sequentially: " + sequentialOpens,
+                    sequentialOpens.stream().anyMatch(n -> n.endsWith(".vec") || n.endsWith(".veq") || n.endsWith(".faiss"))
+                );
+                sequentialOpens.clear();
+                ((WarmableReader) reader).warmUp(FIELD_NAME);
+                assertTrue(
+                    "Warmup must open .faiss sequentially: " + sequentialOpens,
+                    sequentialOpens.stream().anyMatch(n -> n.endsWith(".faiss"))
+                );
+                if (MMapDirectory.supportsMadvise()) {
+                    assertTrue(
+                        "Warmup must open .vec sequentially: " + sequentialOpens,
+                        sequentialOpens.stream().anyMatch(n -> n.endsWith(".vec"))
+                    );
+                }
+            }
+        }
+    }
+
     private static FieldInfo createFieldInfo() {
+        return createFieldInfo(DIMENSIONS);
+    }
+
+    private static FieldInfo createFieldInfo(final int dimensions) {
         return new FieldInfo(
             FIELD_NAME,
             0,
@@ -177,7 +274,7 @@ public class Faiss1040SQWarmupTests extends KNNTestCase {
             0,
             0,
             0,
-            DIMENSIONS,
+            dimensions,
             VectorEncoding.FLOAT32,
             VectorSimilarityFunction.MAXIMUM_INNER_PRODUCT,
             false,

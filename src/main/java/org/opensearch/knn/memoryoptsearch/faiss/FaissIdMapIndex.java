@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.VectorEncoding;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.packed.DirectMonotonicReader;
@@ -94,6 +95,18 @@ public class FaissIdMapIndex extends FaissBinaryIndex implements FaissHNSWProvid
     }
 
     @Override
+    public FloatVectorValues getFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        if (idMappingReader == null) {
+            // Handle 'dense' case where all documents have at least one KNN field, which has exactly one vector.
+            // No re-mapping is required.
+            return nestedIndex.getFloatValues(indexInput, access);
+        }
+
+        // Re-mapping is required.
+        return sparseFloatValues(indexInput, access);
+    }
+
+    @Override
     public ByteVectorValues getByteValues(IndexInput indexInput) throws IOException {
         if (idMappingReader == null) {
             // Handle 'dense' case where all documents have at least one KNN field, which has exactly one vector.
@@ -172,8 +185,11 @@ public class FaissIdMapIndex extends FaissBinaryIndex implements FaissHNSWProvid
     }
 
     private FloatVectorValues sparseFloatValues(IndexInput indexInput) throws IOException {
-        final FloatVectorValues vectorValues = nestedIndex.getFloatValues(indexInput);
-        return new FaissFloatVectorValues.SparseFloatVectorValuesImpl(vectorValues, idMappingReader);
+        return new FaissFloatVectorValues.SparseFloatVectorValuesImpl(nestedIndex.getFloatValues(indexInput), idMappingReader);
+    }
+
+    private FloatVectorValues sparseFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        return new FaissFloatVectorValues.SparseFloatVectorValuesImpl(nestedIndex.getFloatValues(indexInput, access), idMappingReader);
     }
 
     @Override

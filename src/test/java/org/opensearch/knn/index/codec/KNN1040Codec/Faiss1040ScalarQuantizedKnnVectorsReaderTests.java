@@ -21,6 +21,7 @@ import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
@@ -240,7 +241,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         when(mockVectorValues.size()).thenReturn(3);
         when(mockVectorValues.getFloatVectorValues()).thenReturn(mockFloatDelegate);
         when(mockVectorValues.getQuantizedVectorValues()).thenReturn(mockQuantizedDelegate);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(mockVectorValues);
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);
@@ -290,7 +291,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     public void testWarmUp_whenVectorValuesIsNull_thenReturnsEarly() {
         final FieldInfo fi = createFieldInfo("field1", KNNEngine.FAISS, 0);
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(null);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(null);
 
         final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
             new FieldInfos(new FieldInfo[] { fi }),
@@ -300,7 +301,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
 
         // Should not throw — returns early
         reader.warmUp("field1");
-        verify(fvr).getFloatVectorValues("field1");
+        verify(fvr).getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL);
     }
 
     @SneakyThrows
@@ -309,7 +310,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
         final ScalarQuantizedFloatVectorValues mockVectorValues = mock(ScalarQuantizedFloatVectorValues.class);
         when(mockVectorValues.size()).thenReturn(0);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(mockVectorValues);
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);
