@@ -100,7 +100,8 @@ public class NativeEngines990KnnVectorsFormat extends KnnVectorsFormat {
     public KnnVectorsReader fieldsReader(final SegmentReadState state) throws IOException {
         return new NativeEngines990KnnVectorsReader(
             state,
-            flatVectorsFormat.fieldsReader(KNNDirectIODirectory.wrap(updateVectorFileAccessHint(state)))
+            flatVectorsFormat.fieldsReader(KNNDirectIODirectory.wrap(updateVectorFileAccessHint(state))),
+            flatVectorsFormat
         );
     }
 

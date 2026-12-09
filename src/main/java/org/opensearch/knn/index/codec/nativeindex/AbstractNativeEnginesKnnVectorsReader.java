@@ -8,31 +8,37 @@ package org.opensearch.knn.index.codec.nativeindex;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.extern.log4j.Log4j2;
+import org.apache.lucene.codecs.CompoundDirectory;
 import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
+import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.FileDataHint;
 import org.apache.lucene.store.FileTypeHint;
+import org.apache.lucene.store.FilterDirectory;
 import org.apache.lucene.store.IOContext;
+import org.apache.lucene.store.IndexInput;
+import org.apache.lucene.store.ReadOnceHint;
+import org.apache.lucene.util.IOBooleanSupplier;
+import org.apache.lucene.util.IOFunction;
 import org.apache.lucene.util.IOSupplier;
+import org.apache.lucene.util.IOUtils;
 import org.opensearch.knn.common.FieldInfoExtractor;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
 import org.opensearch.knn.index.engine.KNNEngine;
+import org.opensearch.knn.index.store.KNNDirectIODirectory;
 import org.opensearch.knn.index.warmup.WarmableReader;
 import org.opensearch.knn.memoryoptsearch.VectorSearcher;
 import org.opensearch.knn.memoryoptsearch.VectorSearcherFactory;
 
-import org.apache.lucene.util.IOUtils;
-
-import java.io.Closeable;
+import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.file.NoSuchFileException;
 import java.util.Map;
 
 import static org.opensearch.knn.index.mapper.KNNVectorFieldMapper.KNN_FIELD;
@@ -121,16 +127,7 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
             finishMerge();
             return;
         }
-        final List<Closeable> closeables = new ArrayList<>();
-        // Close reader.
-        closeables.add(flatVectorsReader);
-
-        // Close Vector Searcher
-        if (vectorSearcherHolder != null) {
-            // We don't need to check if VectorSearcher is null or not because during close IoUtils checks it
-            closeables.add(vectorSearcherHolder.getVectorSearcher());
-        }
-        IOUtils.close(closeables);
+        IOUtils.close(flatVectorsReader, vectorSearcherHolder.getVectorSearcher());
     }
 
     /**
@@ -148,6 +145,40 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
     @Override
     public FloatVectorValues getFloatVectorValues(final String field, final DataAccessHint access) throws IOException {
         return flatVectorsReader.getFloatVectorValues(field, access);
+    }
+
+    /**
+     * Warmup must not populate the search reader's cache of sequential inputs. Open a private
+     * read-once view, including its compound file if present, and consume it on the calling thread.
+     */
+    protected final boolean warmUpFlatVectors(final IOFunction<SegmentReadState, Boolean> warmup, final IOBooleanSupplier fallback)
+        throws IOException {
+        final SegmentInfo info = segmentReadState.segmentInfo;
+        try (CompoundDirectory compound = info.getUseCompoundFile() ? openWarmupCompoundReader(info) : null) {
+            final SegmentReadState state = new SegmentReadState(
+                compound == null ? segmentReadState.directory : compound,
+                info,
+                fieldInfos,
+                IOContext.READONCE,
+                segmentReadState.segmentSuffix
+            );
+            return warmup.apply(KNNDirectIODirectory.wrap(state));
+        } catch (@SuppressWarnings("unused") FileNotFoundException | NoSuchFileException e) {
+            // The open segment may outlive its files. Use its original inputs without requesting a second mapping.
+            return fallback.get();
+        }
+    }
+
+    private static CompoundDirectory openWarmupCompoundReader(final SegmentInfo info) throws IOException {
+        // Lucene opens the outer .cfs with DEFAULT. Give it a private arena too, otherwise the
+        // segment's shared arena keeps that mapping alive even after this compound reader closes.
+        final FilterDirectory readOnce = new FilterDirectory(info.dir) {
+            @Override
+            public IndexInput openInput(String name, IOContext context) throws IOException {
+                return super.openInput(name, context.union(ReadOnceHint.INSTANCE));
+            }
+        };
+        return info.getCodec().compoundFormat().getCompoundReader(readOnce, info);
     }
 
     protected VectorSearcher loadMemoryOptimizedSearcherIfRequired(final FieldInfo fieldInfo) {

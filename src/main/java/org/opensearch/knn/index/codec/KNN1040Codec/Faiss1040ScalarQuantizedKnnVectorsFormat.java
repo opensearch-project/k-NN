@@ -162,11 +162,8 @@ public class Faiss1040ScalarQuantizedKnnVectorsFormat extends KnnVectorsFormat {
     }
 
     /**
-     * Wraps the Lucene flat vectors reader with {@link Faiss1040ScalarQuantizedFlatVectorsReader} so that
-     * the {@link org.apache.lucene.index.FloatVectorValues} returned by the reader implement
-     * {@link org.apache.lucene.codecs.lucene95.HasIndexSlice}. This is required because Lucene's
-     * HNSW traversal expects all vector values to expose an {@link org.apache.lucene.store.IndexInput},
-     * but Lucene's {@code ScalarQuantizedVectorValues} does not implement that interface.
+     * Wraps the search reader to expose both raw and quantized values. Warmup uses the same
+     * format to open a short-lived reader with its own inputs.
      *
      * <p><b>Encoding is not resolved on the read path.</b> {@link org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorsFormat#fieldsReader}
      * ({@code Lucene104ScalarQuantizedVectorsFormat.java:133}) constructs {@code Lucene104ScalarQuantizedVectorsReader}
@@ -181,11 +178,14 @@ public class Faiss1040ScalarQuantizedKnnVectorsFormat extends KnnVectorsFormat {
      */
     @Override
     public KnnVectorsReader fieldsReader(SegmentReadState state) throws IOException {
+        final KNN1040ScalarQuantizedVectorsFormat format = flatFormatFor();
+        final SegmentReadState searchState = KNNDirectIODirectory.wrap(updateVectorFileAccessHint(state));
+        final KNN1040ScalarQuantizedVectorsFormat.Readers searchReaders = format.openReaders(searchState);
         return new Faiss1040ScalarQuantizedKnnVectorsReader(
             state,
-            new Faiss1040ScalarQuantizedFlatVectorsReader(
-                flatFormatFor().fieldsReader(KNNDirectIODirectory.wrap(updateVectorFileAccessHint(state)))
-            )
+            new Faiss1040ScalarQuantizedFlatVectorsReader(searchReaders.quantized()),
+            format,
+            searchReaders
         );
     }
 

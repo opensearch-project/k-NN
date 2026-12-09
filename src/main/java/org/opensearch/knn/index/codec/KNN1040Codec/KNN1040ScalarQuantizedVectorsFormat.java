@@ -17,8 +17,10 @@ import org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorsWriter;
 import org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsFormat;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.index.SegmentWriteState;
+import org.apache.lucene.util.quantization.QuantizedByteVectorValues;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.engine.KNNEngine;
+import org.opensearch.knn.index.util.WarmupUtil;
 import org.opensearch.knn.memoryoptsearch.faiss.FlatVectorsScorerProvider;
 
 import java.io.IOException;
@@ -84,11 +86,35 @@ public class KNN1040ScalarQuantizedVectorsFormat extends Lucene104ScalarQuantize
 
     @Override
     public FlatVectorsReader fieldsReader(SegmentReadState state) throws IOException {
-        return new Lucene104ScalarQuantizedVectorsReader(
-            state,
-            rawVectorFormat.fieldsReader(state),
-            KNN_1040_SCALAR_QUANTIZED_VECTOR_SCORER
-        );
+        return openReaders(state).quantized();
+    }
+
+    Readers openReaders(SegmentReadState state) throws IOException {
+        final FlatVectorsReader raw = rawVectorFormat.fieldsReader(state);
+        final var quantized = new Lucene104ScalarQuantizedVectorsReader(state, raw, KNN_1040_SCALAR_QUANTIZED_VECTOR_SCORER);
+        return new Readers(quantized, raw);
+    }
+
+    boolean warmUp(SegmentReadState state, String field) throws IOException {
+        final Readers readers = openReaders(state);
+        final var quantized = readers.quantized();
+        try (quantized) {
+            return readers.warmUp(field);
+        }
+    }
+
+    /** The quantized reader owns the raw reader, including on construction failure. */
+    record Readers(Lucene104ScalarQuantizedVectorsReader quantized, FlatVectorsReader raw) {
+        /** Read each field slice once, keeping the raw slice visible so warmup can skip Direct I/O. */
+        boolean warmUp(String field) throws IOException {
+            final QuantizedByteVectorValues codes = quantized.getQuantizedVectorValues(field);
+            if (codes == null || codes.size() == 0) {
+                return false;
+            }
+            WarmupUtil.readAll(codes);
+            WarmupUtil.readAll(raw.getFloatVectorValues(field));
+            return true;
+        }
     }
 
     @Override

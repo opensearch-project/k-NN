@@ -14,6 +14,7 @@ package org.opensearch.knn.index.codec.KNN990Codec;
 import lombok.NonNull;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.codecs.KnnVectorsReader;
+import org.apache.lucene.codecs.hnsw.FlatVectorsFormat;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FieldInfo;
@@ -26,6 +27,7 @@ import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.TotalHits;
 import org.apache.lucene.util.Bits;
+import org.opensearch.common.Nullable;
 import org.opensearch.common.UUIDs;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -55,15 +57,27 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
 
     private Map<String, String> quantizationStateCacheKeyPerField;
     private final List<String> cacheKeys;
+    @Nullable
+    private final FlatVectorsFormat flatVectorsFormat;
 
     public NativeEngines990KnnVectorsReader(final SegmentReadState state, final FlatVectorsReader flatVectorsReader) {
+        this(state, flatVectorsReader, null);
+    }
+
+    NativeEngines990KnnVectorsReader(
+        final SegmentReadState state,
+        final FlatVectorsReader flatVectorsReader,
+        @Nullable final FlatVectorsFormat flatVectorsFormat
+    ) {
         super(state, flatVectorsReader);
+        this.flatVectorsFormat = flatVectorsFormat;
         this.cacheKeys = getVectorCacheKeysFromSegmentReaderState(state);
         loadCacheKeyMap();
     }
 
     private NativeEngines990KnnVectorsReader(final NativeEngines990KnnVectorsReader reader, final FlatVectorsReader flatVectorsReader) {
         super(reader, flatVectorsReader);
+        this.flatVectorsFormat = reader.flatVectorsFormat;
         this.cacheKeys = reader.cacheKeys;
         this.quantizationStateCacheKeyPerField = reader.quantizationStateCacheKeyPerField;
     }
@@ -312,16 +326,31 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
     @Override
     public void warmUp(final String fieldName) throws IOException {
         final FieldInfo fieldInfo = fieldInfos.fieldInfo(fieldName);
-
         final VectorSearcher memoryOptimizedSearcher = loadMemoryOptimizedSearcherIfRequired(fieldInfo);
-        if (memoryOptimizedSearcher != null) {
-            // For quantized vectors, we should warm up .vec as well.
-            if (hasQuantizationConfig(fieldInfo)) {
-                WarmupUtil.readAll(flatVectorsReader.getFloatVectorValues(fieldName));
-            }
-
-            // Warm up search parts
-            memoryOptimizedSearcher.warmUp();
+        if (memoryOptimizedSearcher == null) {
+            return;
         }
+        if (hasQuantizationConfig(fieldInfo)) {
+            if (flatVectorsFormat == null) {
+                // Callers that supplied only a reader have no format with which to reopen it.
+                warmUpValues(flatVectorsReader, fieldName);
+            } else {
+                warmUpFlatVectors(state -> {
+                    try (FlatVectorsReader reader = flatVectorsFormat.fieldsReader(state)) {
+                        return warmUpValues(reader, fieldName);
+                    }
+                }, () -> warmUpValues(flatVectorsReader, fieldName));
+            }
+        }
+        memoryOptimizedSearcher.warmUp();
+    }
+
+    private static boolean warmUpValues(FlatVectorsReader reader, String fieldName) throws IOException {
+        final FloatVectorValues values = reader.getFloatVectorValues(fieldName);
+        if (values == null || values.size() == 0) {
+            return false;
+        }
+        WarmupUtil.readAll(values);
+        return true;
     }
 }

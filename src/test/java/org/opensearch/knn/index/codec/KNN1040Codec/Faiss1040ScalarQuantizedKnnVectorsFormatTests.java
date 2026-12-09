@@ -21,10 +21,12 @@ import org.apache.lucene.search.Sort;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FilterDirectory;
+import org.apache.lucene.store.FilterIndexInput;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
 import org.apache.lucene.store.MMapDirectory;
+import org.apache.lucene.store.ReadOnceHint;
 import org.apache.lucene.util.InfoStream;
 import org.apache.lucene.util.Version;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
@@ -37,7 +39,12 @@ import org.opensearch.knn.index.codec.scorer.PrefetchableFlatVectorScorer.Prefet
 import org.opensearch.knn.index.engine.KNNEngine;
 import org.opensearch.knn.index.engine.faiss.SQConfig;
 import org.opensearch.knn.index.engine.faiss.SQConfigParser;
+import org.opensearch.knn.index.store.DirectIOVectorIndexInput;
+import org.opensearch.knn.index.warmup.WarmableReader;
 
+import java.io.IOException;
+import java.nio.file.NoSuchFileException;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -369,6 +376,65 @@ public class Faiss1040ScalarQuantizedKnnVectorsFormatTests extends KNNTestCase {
     @SneakyThrows
     public void testFieldsReader_whenHalfFloat_thenGetMergeInstanceReopensRawVectorsForSequentialAccess() {
         assertMergeInstanceReopensSequential(new Faiss1040HalfFloatScalarQuantizedKnnVectorsFormat());
+    }
+
+    public void testGraphlessWarmupSkipsDirectIOVectorsButReadsQuantizedCodes() throws Exception {
+        assertGraphlessWarmupSkipsDirectIOVectors(false);
+    }
+
+    public void testGraphlessWarmupFallbackSkipsDirectIOVectorsButReadsQuantizedCodes() throws Exception {
+        assertGraphlessWarmupSkipsDirectIOVectors(true);
+    }
+
+    private void assertGraphlessWarmupSkipsDirectIOVectors(boolean failWarmupReopen) throws Exception {
+        for (var format : List.of(
+            new Faiss1040ScalarQuantizedKnnVectorsFormat(),
+            new Faiss1040HalfFloatScalarQuantizedKnnVectorsFormat()
+        )) {
+            try (MMapDirectory dir = new MMapDirectory(createTempDir())) {
+                final SegmentReadState written = KNN1040ScalarQuantizedTestUtils.writeQuantizedVectors(
+                    dir,
+                    format.getFaissSqFlatFormat(),
+                    random()
+                );
+                final IndexInput raw = mock(DirectIOVectorIndexInput.class);
+                final IndexInput codes = mock(IndexInput.class);
+                final Set<String> slices = new HashSet<>();
+                final Directory tracking = new FilterDirectory(dir) {
+                    @Override
+                    public IndexInput openInput(String name, IOContext context) throws IOException {
+                        final boolean readOnce = context.hints().contains(ReadOnceHint.INSTANCE);
+                        if (failWarmupReopen && readOnce && name.endsWith(".veq")) {
+                            // Force the existing inputs to serve warmup while the segment remains readable.
+                            throw new NoSuchFileException(name);
+                        }
+                        IndexInput input = super.openInput(name, context);
+                        final boolean trackInput = failWarmupReopen ? !readOnce : readOnce;
+                        if (!trackInput || !(name.endsWith(".vec") || name.endsWith(".veq"))) {
+                            return input;
+                        }
+                        return new FilterIndexInput(name, input) {
+                            @Override
+                            public IndexInput slice(String description, long offset, long length) {
+                                slices.add(name);
+                                IndexInput slice = name.endsWith(".vec") ? raw : codes;
+                                Mockito.when(slice.length()).thenReturn(length);
+                                return slice;
+                            }
+                        };
+                    }
+                };
+                final SegmentReadState state = new SegmentReadState(tracking, written.segmentInfo, written.fieldInfos, IOContext.DEFAULT);
+                try (KnnVectorsReader reader = format.fieldsReader(state)) {
+                    ((WarmableReader) reader).warmUp(KNN1040ScalarQuantizedTestUtils.FIELD_NAME);
+                    assertEquals(Set.of("_0.vec", "_0.veq"), slices);
+                    Mockito.verify(raw, Mockito.never()).seek(Mockito.anyLong());
+                    Mockito.verify(raw, Mockito.never()).readBytes(any(byte[].class), anyInt(), anyInt());
+                    Mockito.verify(raw, Mockito.never()).readFloats(any(float[].class), anyInt(), anyInt());
+                    Mockito.verify(codes).readBytes(any(byte[].class), anyInt(), anyInt());
+                }
+            }
+        }
     }
 
     private void assertMergeInstanceReopensSequential(final Faiss1040ScalarQuantizedKnnVectorsFormat format) throws Exception {

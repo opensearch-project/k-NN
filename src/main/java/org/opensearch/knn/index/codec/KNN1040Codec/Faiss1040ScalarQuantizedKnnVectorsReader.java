@@ -18,7 +18,6 @@ import org.apache.lucene.search.KnnCollector;
 import org.opensearch.knn.index.codec.KNN990Codec.NativeEngines990KnnVectorsReader;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
-import org.opensearch.knn.index.util.WarmupUtil;
 import org.opensearch.knn.memoryoptsearch.VectorSearcher;
 
 import java.io.IOException;
@@ -41,8 +40,18 @@ import java.io.IOException;
  */
 @Log4j2
 public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEnginesKnnVectorsReader {
-    Faiss1040ScalarQuantizedKnnVectorsReader(SegmentReadState state, FlatVectorsReader flatVectorsReader) {
+    private final KNN1040ScalarQuantizedVectorsFormat flatVectorsFormat;
+    private final KNN1040ScalarQuantizedVectorsFormat.Readers searchReaders;
+
+    Faiss1040ScalarQuantizedKnnVectorsReader(
+        SegmentReadState state,
+        FlatVectorsReader flatVectorsReader,
+        KNN1040ScalarQuantizedVectorsFormat flatVectorsFormat,
+        KNN1040ScalarQuantizedVectorsFormat.Readers searchReaders
+    ) {
         super(state, flatVectorsReader);
+        this.flatVectorsFormat = flatVectorsFormat;
+        this.searchReaders = searchReaders;
     }
 
     private Faiss1040ScalarQuantizedKnnVectorsReader(
@@ -50,6 +59,8 @@ public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEngi
         final FlatVectorsReader flatVectorsReader
     ) {
         super(reader, flatVectorsReader);
+        this.flatVectorsFormat = reader.flatVectorsFormat;
+        this.searchReaders = reader.searchReaders;
     }
 
     @Override
@@ -90,59 +101,26 @@ public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEngi
         throw new UnsupportedOperationException("Byte vector search is not supported for Faiss scalar quantized format");
     }
 
-    /**
-     * Warms up the on-disk data for the given scalar-quantized field.
-     * <p>
-     * Warms three files: the quantized codes in {@code .veq}, the full-precision floats in
-     * {@code .vec}, and (when present) the FAISS HNSW graph in {@code .faiss}.
-     * <p>
-     * The {@code .veq} slice is warmed here via the quantized delegate — it's the one file
-     * {@link VectorSearcher#warmUp()} does not cover on its own. When a {@code .faiss} graph
-     * file is present, {@link VectorSearcher#warmUp()} bulk-reads the graph and then iterates
-     * the fp32 float values, which touches every {@code .vec} page via this wrapper's
-     * {@link ScalarQuantizedFloatVectorValues#getFloatVectorValues() fp32 delegate} — so we
-     * don't duplicate that work.
-     * <p>
-     * When the graph was skipped by the approximate threshold there is no {@code .faiss} file
-     * and no memory-optimized searcher to load. Exact search over the just-warmed {@code .veq}
-     * codes serves queries, and we additionally warm the {@code .vec} fp32 floats directly
-     * through the fp32 delegate for rescoring.
-     *
-     * @param fieldName the name of the vector field to warm up
-     * @throws IOException if an I/O error occurs while reading the underlying data
-     */
+    /** Warm the field's .veq and .vec slices, then the .faiss graph if the segment has one. */
     @Override
     public void warmUp(final String fieldName) throws IOException {
-        final ScalarQuantizedFloatVectorValues vectorValues = (ScalarQuantizedFloatVectorValues) flatVectorsReader.getFloatVectorValues(
-            fieldName
+        final boolean hasVectors = warmUpFlatVectors(
+            state -> flatVectorsFormat.warmUp(state, fieldName),
+            () -> searchReaders.warmUp(fieldName)
         );
-        // This would mean that vectors are not present for this segment hence we should not proceed in warmup setup.
-        if (vectorValues == null || vectorValues.size() == 0) {
+        if (hasVectors == false) {
             log.info("No vectors present in the segment {} for field {}", this.segmentReadState.segmentInfo.name, fieldName);
             return;
         }
 
-        // Warm up the .veq (quantized codes). This is the only file MOS's
-        // warmUp() does not cover — it handles .faiss (graph) and .vec (fp32).
-        if (vectorValues.getQuantizedVectorValues() != null) {
-            WarmupUtil.readAll(vectorValues.getQuantizedVectorValues());
-        }
-
-        // When the approximate threshold skipped the HNSW build there's no .faiss file and no
-        // memory-optimized searcher to load. Warm the .vec fp32 floats directly through the fp32
-        // delegate (its OffHeapFloatVectorValues doesn't implement HasIndexSlice, so readAll falls
-        // through to the per-ord loop) and return — exact search over the just-warmed .veq codes
-        // serves queries.
+        // The approximate threshold can skip the graph build.
         final FieldInfo fieldInfo = fieldInfos.fieldInfo(fieldName);
-        final boolean hasGraphFile = KNNCodecUtil.getNativeEngineFileFromFieldInfo(fieldInfo, segmentReadState.segmentInfo) != null;
-        if (!hasGraphFile) {
-            WarmupUtil.readAll(vectorValues.getFloatVectorValues());
+        if (KNNCodecUtil.getNativeEngineFileFromFieldInfo(fieldInfo, segmentReadState.segmentInfo) == null) {
             return;
         }
 
         final VectorSearcher memoryOptimizedSearcher = loadMemoryOptimizedSearcherIfRequired(fieldInfo);
         if (memoryOptimizedSearcher != null) {
-            // Warms the .faiss graph and the .vec fp32 floats.
             memoryOptimizedSearcher.warmUp();
         } else {
             log.warn("Memory optimized search is not supported for {}", fieldName);

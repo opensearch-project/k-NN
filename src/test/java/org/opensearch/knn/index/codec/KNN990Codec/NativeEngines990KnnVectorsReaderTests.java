@@ -11,6 +11,7 @@ import com.google.common.collect.ImmutableSet;
 import lombok.SneakyThrows;
 import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorScorerUtil;
+import org.apache.lucene.codecs.hnsw.FlatVectorsFormat;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
@@ -41,6 +42,7 @@ import java.util.Collections;
 import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -235,6 +237,45 @@ public class NativeEngines990KnnVectorsReaderTests extends KNNTestCase {
         reader.close();
         verify(searcher).close();
         verify(flatVectorsReader).close();
+    }
+
+    public void testQFrameWarmupUsesPrivateReaderAndClosesItOnFailure() throws IOException {
+        final FieldInfo field = KNNCodecTestUtil.FieldInfoBuilder.builder("field1")
+            .fieldNumber(0)
+            .addAttribute(QFRAMEWORK_CONFIG, "type=binary,bits=2")
+            .build();
+        final FieldInfos infos = new FieldInfos(new FieldInfo[] { field });
+        final SegmentReadState state = new SegmentReadState(
+            mock(Directory.class),
+            mock(SegmentInfo.class),
+            infos,
+            IOContext.DEFAULT,
+            "sq_0"
+        );
+        final FlatVectorsReader search = mock(FlatVectorsReader.class);
+        final FlatVectorsReader warmup = mock(FlatVectorsReader.class);
+        final FlatVectorsReader retry = mock(FlatVectorsReader.class);
+        final FlatVectorsFormat format = mock(FlatVectorsFormat.class);
+        when(format.fieldsReader(any())).thenReturn(warmup, retry);
+        final FloatVectorValues values = mock(FloatVectorValues.class);
+        when(values.size()).thenReturn(1);
+        final IOException failure = new IOException("failed to read vector");
+        when(values.vectorValue(0)).thenThrow(failure).thenReturn(new float[] { 1 });
+        when(warmup.getFloatVectorValues("field1")).thenReturn(values);
+        when(retry.getFloatVectorValues("field1")).thenReturn(values);
+        final VectorSearcher searcher = mock(VectorSearcher.class);
+        try (NativeEngines990KnnVectorsReader reader = new NativeEngines990KnnVectorsReader(state, search, format)) {
+            getVectorSearcherHolders(reader).setVectorSearcher(searcher);
+            assertSame(failure, expectThrows(IOException.class, () -> reader.warmUp("field1")));
+            verify(warmup).close();
+            reader.warmUp("field1");
+            verify(retry).close();
+            verify(searcher).warmUp();
+            verify(format, Mockito.times(2)).fieldsReader(argThat(s -> s.context == IOContext.READONCE && s.segmentSuffix.equals("sq_0")));
+            Mockito.verifyNoInteractions(search);
+        }
+        verify(search).close();
+        verify(searcher).close();
     }
 
     private static FieldInfo createFieldInfo(final String fieldName, final KNNEngine engine, final int fieldNo) {
