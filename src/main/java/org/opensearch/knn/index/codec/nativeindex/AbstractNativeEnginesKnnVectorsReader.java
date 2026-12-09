@@ -14,6 +14,7 @@ import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentReadState;
+import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.FileDataHint;
 import org.apache.lucene.store.FileTypeHint;
@@ -46,20 +47,47 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
     protected final FlatVectorsReader flatVectorsReader;
     protected final SegmentReadState segmentReadState;
     protected final IOContext ioContext;
-    protected volatile VectorSearcherHolder vectorSearcherHolder;
-    // This lock object ensure that only one thread can initialize vectorSearcherHolder object.
-    // This is needed since we are mappings graphs to memory for memory optimized search lazily. But once we make it eager
-    // the lock object will not be needed
-    protected final Object vectorSearcherHolderLockObject;
+    protected final VectorSearcherHolder vectorSearcherHolder = new VectorSearcherHolder();
+    protected final Object vectorSearcherHolderLockObject = new Object();
     protected final FieldInfos fieldInfos;
+    protected final boolean isMergeInstance;
+    // Merge instances are confined to the merging thread.
+    private boolean mergeFinished;
 
     protected AbstractNativeEnginesKnnVectorsReader(final SegmentReadState state, final FlatVectorsReader flatVectorsReader) {
         this.flatVectorsReader = flatVectorsReader;
         this.segmentReadState = state;
         this.ioContext = state.context.withHints(FileTypeHint.DATA, FileDataHint.KNN_VECTORS, DataAccessHint.RANDOM);
-        this.vectorSearcherHolder = new VectorSearcherHolder();
-        this.vectorSearcherHolderLockObject = new Object();
         this.fieldInfos = state.fieldInfos;
+        this.isMergeInstance = false;
+    }
+
+    /**
+     * A merge borrows its flat reader but owns any searcher it lazily creates, even when the
+     * flat reader returns itself from {@link FlatVectorsReader#getMergeInstance()}.
+     */
+    protected AbstractNativeEnginesKnnVectorsReader(
+        final AbstractNativeEnginesKnnVectorsReader reader,
+        final FlatVectorsReader flatVectorsReader
+    ) {
+        this.flatVectorsReader = flatVectorsReader;
+        this.segmentReadState = reader.segmentReadState;
+        this.ioContext = reader.ioContext;
+        this.fieldInfos = reader.fieldInfos;
+        this.isMergeInstance = true;
+    }
+
+    @Override
+    public void finishMerge() throws IOException {
+        if (mergeFinished) {
+            return;
+        }
+        VectorSearcher mergeSearcher = null;
+        if (isMergeInstance) {
+            mergeFinished = true;
+            mergeSearcher = vectorSearcherHolder.getVectorSearcher();
+        }
+        IOUtils.close(mergeSearcher, flatVectorsReader == null ? null : flatVectorsReader::finishMerge);
     }
 
     /**
@@ -89,6 +117,10 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
      */
     @Override
     public void close() throws IOException {
+        if (isMergeInstance) {
+            finishMerge();
+            return;
+        }
         final List<Closeable> closeables = new ArrayList<>();
         // Close reader.
         closeables.add(flatVectorsReader);
@@ -113,7 +145,15 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
         return flatVectorsReader.getFloatVectorValues(field);
     }
 
+    @Override
+    public FloatVectorValues getFloatVectorValues(final String field, final DataAccessHint access) throws IOException {
+        return flatVectorsReader.getFloatVectorValues(field, access);
+    }
+
     protected VectorSearcher loadMemoryOptimizedSearcherIfRequired(final FieldInfo fieldInfo) {
+        if (mergeFinished) {
+            throw new AlreadyClosedException("Merge reader is closed");
+        }
         if (vectorSearcherHolder.isSet()) {
             return vectorSearcherHolder.getVectorSearcher();
         }

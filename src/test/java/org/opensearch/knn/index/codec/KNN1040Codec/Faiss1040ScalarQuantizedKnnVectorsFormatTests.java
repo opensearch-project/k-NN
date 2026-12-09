@@ -20,6 +20,7 @@ import org.apache.lucene.index.SegmentWriteState;
 import org.apache.lucene.search.Sort;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FilterDirectory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
@@ -356,6 +357,80 @@ public class Faiss1040ScalarQuantizedKnnVectorsFormatTests extends KNNTestCase {
             try (KnnVectorsReader ignored = format.fieldsReader(writtenState)) {
                 assertTrue(randomAccessFiles.toString(), randomAccessFiles.stream().anyMatch(name -> name.endsWith(".vec")));
                 assertTrue(randomAccessFiles.toString(), randomAccessFiles.stream().anyMatch(name -> name.endsWith(".veq")));
+            }
+        }
+    }
+
+    @SneakyThrows
+    public void testFieldsReader_thenGetMergeInstanceReopensRawVectorsForSequentialAccess() {
+        assertMergeInstanceReopensSequential(new Faiss1040ScalarQuantizedKnnVectorsFormat());
+    }
+
+    @SneakyThrows
+    public void testFieldsReader_whenHalfFloat_thenGetMergeInstanceReopensRawVectorsForSequentialAccess() {
+        assertMergeInstanceReopensSequential(new Faiss1040HalfFloatScalarQuantizedKnnVectorsFormat());
+    }
+
+    private void assertMergeInstanceReopensSequential(final Faiss1040ScalarQuantizedKnnVectorsFormat format) throws Exception {
+        // 600 vectors of dim=128 makes .vec (>= 150 KiB) exceed both 4 KiB and 16 KiB OS page sizes
+        // so MMapDirectory applies and tracks read advice.
+        final int numVectors = 600;
+        try (MMapDirectory dir = new MMapDirectory(createTempDir())) {
+            dir.setReadAdvice(MMapDirectory.ADVISE_BY_CONTEXT);
+            final SegmentReadState writtenState = KNN1040ScalarQuantizedTestUtils.writeQuantizedVectors(
+                dir,
+                "_0",
+                format.getFaissSqFlatFormat(),
+                1,
+                numVectors,
+                random()
+            );
+            final Set<String> randomAccessOpens = ConcurrentHashMap.newKeySet();
+            final Set<String> sequentialMergeOpens = ConcurrentHashMap.newKeySet();
+            final Directory trackingDir = new FilterDirectory(dir) {
+                @Override
+                public IndexInput openInput(final String name, final IOContext context) throws java.io.IOException {
+                    if (context.context() == IOContext.Context.MERGE && context.hints().contains(DataAccessHint.SEQUENTIAL)) {
+                        sequentialMergeOpens.add(name);
+                    } else if (context.hints().contains(DataAccessHint.RANDOM)) {
+                        randomAccessOpens.add(name);
+                    }
+                    return super.openInput(name, context);
+                }
+            };
+            final SegmentReadState trackedState = new SegmentReadState(
+                trackingDir,
+                writtenState.segmentInfo,
+                writtenState.fieldInfos,
+                writtenState.context,
+                writtenState.segmentSuffix
+            );
+
+            try (KnnVectorsReader searchReader = format.fieldsReader(trackedState)) {
+                assertTrue(randomAccessOpens.toString(), randomAccessOpens.stream().anyMatch(name -> name.endsWith(".vec")));
+                assertTrue(randomAccessOpens.toString(), randomAccessOpens.stream().anyMatch(name -> name.endsWith(".veq")));
+                assertTrue("Search open must not open sequential merge inputs", sequentialMergeOpens.isEmpty());
+
+                final KnnVectorsReader mergeReader = searchReader.getMergeInstance();
+                if (MMapDirectory.supportsMadvise()) {
+                    assertNotSame(searchReader, mergeReader);
+                    assertTrue(
+                        "Merge instance must reopen .vec with MERGE+SEQUENTIAL: " + sequentialMergeOpens,
+                        sequentialMergeOpens.stream().anyMatch(name -> name.endsWith(".vec"))
+                    );
+                }
+
+                mergeReader.checkIntegrity();
+                final FloatVectorValues mergeValues = mergeReader.getFloatVectorValues(KNN1040ScalarQuantizedTestUtils.FIELD_NAME);
+                final FloatVectorValues searchValues = searchReader.getFloatVectorValues(KNN1040ScalarQuantizedTestUtils.FIELD_NAME);
+                assertEquals(numVectors, mergeValues.size());
+                assertArrayEquals(searchValues.vectorValue(0), mergeValues.vectorValue(0), 0.0f);
+                assertArrayEquals(searchValues.vectorValue(numVectors - 1), mergeValues.vectorValue(numVectors - 1), 0.0f);
+
+                mergeReader.finishMerge();
+                mergeReader.close();
+                // Closing the merge instance must not affect the owning search reader.
+                assertEquals(numVectors, searchReader.getFloatVectorValues(KNN1040ScalarQuantizedTestUtils.FIELD_NAME).size());
             }
         }
     }

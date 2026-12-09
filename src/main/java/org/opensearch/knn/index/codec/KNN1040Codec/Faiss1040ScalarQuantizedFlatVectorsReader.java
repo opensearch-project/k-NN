@@ -9,6 +9,7 @@ import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsScorer;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
 
 import java.io.IOException;
@@ -35,14 +36,34 @@ import java.io.IOException;
  */
 public class Faiss1040ScalarQuantizedFlatVectorsReader extends FlatVectorsReader {
     private final FlatVectorsReader delegateFlatVectorsReader;
+    private final boolean isMergeInstance;
 
     /**
      * @param lucene104ScalarQuantizedVectorsReader the delegate reader whose {@link FloatVectorValues}
      *                                              will be wrapped to implement {@code HasIndexSlice}
      */
     protected Faiss1040ScalarQuantizedFlatVectorsReader(final FlatVectorsReader lucene104ScalarQuantizedVectorsReader) {
+        this(lucene104ScalarQuantizedVectorsReader, false);
+    }
+
+    private Faiss1040ScalarQuantizedFlatVectorsReader(
+        final FlatVectorsReader lucene104ScalarQuantizedVectorsReader,
+        final boolean isMergeInstance
+    ) {
         super();
         this.delegateFlatVectorsReader = lucene104ScalarQuantizedVectorsReader;
+        this.isMergeInstance = isMergeInstance;
+    }
+
+    @Override
+    public FlatVectorsReader getMergeInstance() throws IOException {
+        final FlatVectorsReader mergeDelegate = delegateFlatVectorsReader.getMergeInstance();
+        return mergeDelegate == delegateFlatVectorsReader ? this : new Faiss1040ScalarQuantizedFlatVectorsReader(mergeDelegate, true);
+    }
+
+    @Override
+    public void finishMerge() throws IOException {
+        delegateFlatVectorsReader.finishMerge();
     }
 
     @Override
@@ -68,7 +89,15 @@ public class Faiss1040ScalarQuantizedFlatVectorsReader extends FlatVectorsReader
      */
     @Override
     public FloatVectorValues getFloatVectorValues(String field) throws IOException {
-        final FloatVectorValues floatVectorValues = delegateFlatVectorsReader.getFloatVectorValues(field);
+        return wrapFloatVectorValues(delegateFlatVectorsReader.getFloatVectorValues(field));
+    }
+
+    @Override
+    public FloatVectorValues getFloatVectorValues(String field, DataAccessHint access) throws IOException {
+        return wrapFloatVectorValues(delegateFlatVectorsReader.getFloatVectorValues(field, access));
+    }
+
+    private FloatVectorValues wrapFloatVectorValues(final FloatVectorValues floatVectorValues) throws IOException {
         if (floatVectorValues == null) {
             return null;
         }
@@ -90,6 +119,9 @@ public class Faiss1040ScalarQuantizedFlatVectorsReader extends FlatVectorsReader
 
     @Override
     public void close() throws IOException {
+        if (isMergeInstance) {
+            return;
+        }
         delegateFlatVectorsReader.close();
     }
 

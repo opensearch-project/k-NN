@@ -13,6 +13,7 @@ package org.opensearch.knn.index.codec.KNN990Codec;
 
 import lombok.NonNull;
 import lombok.extern.log4j.Log4j2;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FieldInfo;
@@ -59,6 +60,17 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
         super(state, flatVectorsReader);
         this.cacheKeys = getVectorCacheKeysFromSegmentReaderState(state);
         loadCacheKeyMap();
+    }
+
+    private NativeEngines990KnnVectorsReader(final NativeEngines990KnnVectorsReader reader, final FlatVectorsReader flatVectorsReader) {
+        super(reader, flatVectorsReader);
+        this.cacheKeys = reader.cacheKeys;
+        this.quantizationStateCacheKeyPerField = reader.quantizationStateCacheKeyPerField;
+    }
+
+    @Override
+    public KnnVectorsReader getMergeInstance() throws IOException {
+        return new NativeEngines990KnnVectorsReader(this, flatVectorsReader == null ? null : flatVectorsReader.getMergeInstance());
     }
 
     /**
@@ -185,6 +197,10 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
      */
     @Override
     public void close() throws IOException {
+        if (isMergeInstance) {
+            super.close();
+            return;
+        }
         // Clean up allocated vector indices resources from cache.
         final NativeMemoryCacheManager nativeMemoryCacheManager = NativeMemoryCacheManager.getInstance();
         cacheKeys.forEach(nativeMemoryCacheManager::invalidate);

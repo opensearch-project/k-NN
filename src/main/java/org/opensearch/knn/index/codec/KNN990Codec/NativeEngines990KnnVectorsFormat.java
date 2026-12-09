@@ -32,6 +32,8 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.function.Supplier;
 
+import static org.opensearch.knn.index.codec.util.KNNCodecUtil.updateVectorFileAccessHint;
+
 /**
  * This is a Vector format that will be used for Native engines like Faiss and Nmslib for reading and writing vector
  * related data structures.
@@ -96,7 +98,10 @@ public class NativeEngines990KnnVectorsFormat extends KnnVectorsFormat {
      */
     @Override
     public KnnVectorsReader fieldsReader(final SegmentReadState state) throws IOException {
-        return new NativeEngines990KnnVectorsReader(state, flatVectorsFormat.fieldsReader(KNNDirectIODirectory.wrap(state)));
+        return new NativeEngines990KnnVectorsReader(
+            state,
+            flatVectorsFormat.fieldsReader(KNNDirectIODirectory.wrap(updateVectorFileAccessHint(state)))
+        );
     }
 
     /**

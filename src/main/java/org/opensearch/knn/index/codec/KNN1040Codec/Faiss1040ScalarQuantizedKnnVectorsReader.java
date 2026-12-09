@@ -7,6 +7,7 @@ package org.opensearch.knn.index.codec.KNN1040Codec;
 
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.log4j.Log4j2;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FieldInfo;
@@ -42,6 +43,18 @@ import java.io.IOException;
 public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEnginesKnnVectorsReader {
     Faiss1040ScalarQuantizedKnnVectorsReader(SegmentReadState state, FlatVectorsReader flatVectorsReader) {
         super(state, flatVectorsReader);
+    }
+
+    private Faiss1040ScalarQuantizedKnnVectorsReader(
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader,
+        final FlatVectorsReader flatVectorsReader
+    ) {
+        super(reader, flatVectorsReader);
+    }
+
+    @Override
+    public KnnVectorsReader getMergeInstance() throws IOException {
+        return new Faiss1040ScalarQuantizedKnnVectorsReader(this, flatVectorsReader == null ? null : flatVectorsReader.getMergeInstance());
     }
 
     @VisibleForTesting
