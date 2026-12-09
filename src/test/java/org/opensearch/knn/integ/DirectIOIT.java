@@ -86,15 +86,9 @@ public class DirectIOIT extends KNNRestTestCase {
         final float[][] vectors = createEligibleFaissIndex("direct-io-on", true);
         final float[][] offVectors = createEligibleFaissIndex("direct-io-off", false);
         assertArrayEquals("the two fixtures must hold the same vectors", vectors[0], offVectors[0], 0.0f);
-        final String onBody = knnSearch("direct-io-on", FIELD_NAME, vectors[0], K);
-        final String offBody = knnSearch("direct-io-off", FIELD_NAME, vectors[0], K);
-        assertEquals(K, parseIds(onBody).size());
-        assertEquals("the ids and their order must not change", parseIds(offBody), parseIds(onBody));
-        assertScoresEqualWithinUlps(parseScores(offBody), parseScores(onBody), "an index created on");
-
-        // The approximate search above scores from the faiss index rather than from the vector data file, so it
-        // cannot see a wrong read of that file. These two read it: an exact search forced by a filter, which scores
-        // the candidates from the file, and the derived source reconstruction of one document.
+        // Each index builds its own graph, and two graphs can differ in an approximate search's last hits, so the
+        // approximate search is only checked to answer.
+        assertEquals(K, parseIds(knnSearch("direct-io-on", FIELD_NAME, vectors[0], K)).size());
         final String onExact = exactSearch("direct-io-on", vectors[0], 0);
         final String offExact = exactSearch("direct-io-off", offVectors[0], 0);
         assertEquals("the exact search ids must not change", parseIds(offExact), parseIds(onExact));
@@ -135,11 +129,14 @@ public class DirectIOIT extends KNNRestTestCase {
     public void testTwoIndicesOneOnOneOffAnswerEqual() throws Exception {
         final float[][] onVectors = createEligibleFaissIndex("direct-io-pair-on", true);
         final float[][] offVectors = createEligibleFaissIndex("direct-io-pair-off", false);
-        final String onBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
-        final String offBody = knnSearch("direct-io-pair-off", FIELD_NAME, offVectors[2], K);
-        assertEquals(parseIds(offBody), parseIds(onBody));
-        assertScoresEqualWithinUlps(parseScores(offBody), parseScores(onBody), "two indices, one on and one off");
+        // Each index builds its own graph, and two graphs can differ in an approximate search's last hits. An exact
+        // search forced by a filter scores the candidates from the vector data file, so both indices have one answer.
+        final String onExact = exactSearch("direct-io-pair-on", onVectors[2], 2);
+        final String offExact = exactSearch("direct-io-pair-off", offVectors[2], 2);
+        assertEquals(parseIds(offExact), parseIds(onExact));
+        assertScoresEqualWithinUlps(parseScores(offExact), parseScores(onExact), "two indices, one on and one off");
         // The wildcard rollback of the design, which must leave the answers alone.
+        final String onBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
         setDirectIO("*", false);
         final String afterBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
         assertEquals(parseIds(onBody), parseIds(afterBody));
