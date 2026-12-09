@@ -119,6 +119,7 @@ public class KNNSettings {
     public static final String KNN_REMOTE_BUILD_SERVICE_ENDPOINT = "knn.remote_index_build.service.endpoint";
     public static final String KNN_REMOTE_BUILD_POLL_INTERVAL = "knn.remote_index_build.poll.interval";
     public static final String KNN_REMOTE_BUILD_CLIENT_TIMEOUT = "knn.remote_index_build.client.timeout";
+    public static final String KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER = "knn.remote_index_build.project_link_to_base_layer.enabled";
     public static final String KNN_REMOTE_BUILD_SERVICE_USERNAME = "knn.remote_index_build.service.username";
     public static final String KNN_REMOTE_BUILD_SERVICE_PASSWORD = "knn.remote_index_build.service.password";
     public static final String INDEX_KNN_FAISS_EFFICIENT_FILTER_DISABLE_EXACT_SEARCH =
@@ -500,6 +501,17 @@ public class KNNSettings {
     );
 
     /**
+     * Whether remote builds ask the build service to link clusters that the GPU-built graph leaves disconnected. It keeps
+     * graphs of well-separated clusters searchable, at the cost of some build time on the service.
+     */
+    public static final Setting<Boolean> KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING = Setting.boolSetting(
+        KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER,
+        true,
+        NodeScope,
+        Dynamic
+    );
+
+    /**
      * Setting to control how often the remote build service client polls the build service for the status of the job.
      */
     public static final Setting<TimeValue> KNN_REMOTE_BUILD_POLL_INTERVAL_SETTING = Setting.timeSetting(
@@ -749,6 +761,10 @@ public class KNNSettings {
             return KNN_REMOTE_BUILD_CLIENT_TIMEOUT_SETTING;
         }
 
+        if (KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER.equals(key)) {
+            return KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING;
+        }
+
         if (KNN_REMOTE_BUILD_POLL_INTERVAL.equals(key)) {
             return KNN_REMOTE_BUILD_POLL_INTERVAL_SETTING;
         }
@@ -804,6 +820,7 @@ public class KNNSettings {
             KNN_REMOTE_BUILD_SERVICE_ENDPOINT_SETTING,
             KNN_REMOTE_BUILD_POLL_INTERVAL_SETTING,
             KNN_REMOTE_BUILD_CLIENT_TIMEOUT_SETTING,
+            KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING,
             KNN_REMOTE_BUILD_SERVER_USERNAME_SETTING,
             KNN_REMOTE_BUILD_SERVER_PASSWORD_SETTING,
             INDEX_KNN_FAISS_EFFICIENT_FILTER_DISABLE_EXACT_SEARCH_SETTING,
@@ -965,6 +982,13 @@ public class KNNSettings {
      */
     public static TimeValue getRemoteBuildClientPollInterval() {
         return KNNSettings.state().getSettingValue(KNNSettings.KNN_REMOTE_BUILD_POLL_INTERVAL);
+    }
+
+    /**
+     * @return true if remote builds ask the build service to link clusters that the GPU-built graph leaves disconnected
+     */
+    public static boolean isRemoteBuildProjectLinkToBaseLayerEnabled() {
+        return KNNSettings.state().getSettingValue(KNNSettings.KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER);
     }
 
     public static boolean isFaissAVX2Disabled() {

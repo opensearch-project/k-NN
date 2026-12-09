@@ -49,6 +49,14 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
     public static final String MOCK_FULL_PATH = "vectors/1_1_25/SIRKos4rOWlMA62PX2p75m_vectors/SIRKos4rOWlMA62PX2p75m_target_field__3l";
 
     public void testToXContent() throws IOException {
+        assertToXContent(false);
+    }
+
+    public void testToXContentWithProjectLinkToBaseLayer() throws IOException {
+        assertToXContent(true);
+    }
+
+    private void assertToXContent(boolean projectLinkToBaseLayer) throws IOException {
         RemoteBuildRequest request = RemoteBuildRequest.builder()
             .repositoryType(S3)
             .containerName(TEST_BUCKET)
@@ -66,11 +74,12 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
                     .efConstruction(94)
                     .efSearch(89)
                     .m(14)
+                    .projectLinkToBaseLayer(projectLinkToBaseLayer)
                     .build()
             )
             .build();
 
-        String expectedJson = getMockExpectedJson();
+        String expectedJson = getMockExpectedJson(projectLinkToBaseLayer);
 
         // Use JSON parser to compare trees because order is not guaranteed
         XContentParser expectedParser = JsonXContent.jsonXContent.createParser(
@@ -160,8 +169,10 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
      *   },
      *   "skip_stored_vectors": false
      * }}</pre>
+     *
+     * @param projectLinkToBaseLayer the value expected for {@code project_link_to_base_layer}, {@code false} above
      */
-    public String getMockExpectedJson() {
+    public String getMockExpectedJson(boolean projectLinkToBaseLayer) {
         return "{"
             + "\""
             + REPOSITORY_TYPE
@@ -234,7 +245,7 @@ public class RemoteBuildRequestTests extends OpenSearchSingleNodeTestCase {
             + "\""
             + METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER
             + "\":"
-            + false
+            + projectLinkToBaseLayer
             + "}"
             + "},"
             + "\""
