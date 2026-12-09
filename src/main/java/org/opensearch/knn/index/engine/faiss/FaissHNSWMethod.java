@@ -194,6 +194,7 @@ public class FaissHNSWMethod extends AbstractFaissMethod {
         builder.efConstruction(getIntegerFromMap(innerParameters, METHOD_PARAMETER_EF_CONSTRUCTION));
         builder.efSearch(getIntegerFromMap(innerParameters, METHOD_PARAMETER_EF_SEARCH));
         builder.m(getIntegerFromMap(innerParameters, METHOD_PARAMETER_M));
+        builder.projectLinkToBaseLayer(KNNSettings.isRemoteBuildProjectLinkToBaseLayerEnabled());
         return builder.build();
     }
 
