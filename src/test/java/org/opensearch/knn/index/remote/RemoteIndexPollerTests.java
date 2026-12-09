@@ -18,6 +18,7 @@ import org.opensearch.common.unit.TimeValue;
 import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.codec.nativeindex.IndexBuildAbortedException;
 import org.opensearch.remoteindexbuild.client.RemoteIndexClient;
+import org.opensearch.remoteindexbuild.client.RemoteIndexThrottledException;
 import org.opensearch.remoteindexbuild.model.RemoteBuildStatusRequest;
 import org.opensearch.remoteindexbuild.model.RemoteBuildStatusResponse;
 import org.opensearch.test.OpenSearchSingleNodeTestCase;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -242,6 +244,61 @@ public class RemoteIndexPollerTests extends OpenSearchSingleNodeTestCase {
             RemoteIndexPoller poller = new RemoteIndexPoller(mockClient, () -> pollCount.incrementAndGet() > 2);
 
             assertThrows(IndexBuildAbortedException.class, () -> poller.awaitVectorBuild(mockStatusRequest));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * After throttled status requests (HTTP 429), with and without a Retry-After, the poller polls again and the next
+     * successful poll returns the completed response.
+     */
+    public void testAwaitVectorBuildThrottledThenCompleted() {
+        try (MockedStatic<KNNSettings> knnSettingsStaticMock = Mockito.mockStatic(KNNSettings.class)) {
+            knnSettingsStaticMock.when(KNNSettings::state).thenReturn(knnSettingsMock);
+
+            when(KNNSettings.getRemoteBuildClientTimeout()).thenReturn(TimeValue.timeValueMinutes(1));
+            when(KNNSettings.getRemoteBuildClientPollInterval()).thenReturn(TimeValue.timeValueMillis(10));
+
+            RemoteBuildStatusResponse completedResponse = RemoteBuildStatusResponse.builder()
+                .taskStatus(COMPLETED_INDEX_BUILD)
+                .fileName(MOCK_FILE_NAME)
+                .errorMessage(null)
+                .build();
+            when(mockClient.getBuildStatus(mockStatusRequest)).thenThrow(new RemoteIndexThrottledException(429, null))
+                .thenThrow(new RemoteIndexThrottledException(429, 20L))
+                .thenReturn(completedResponse);
+
+            RemoteIndexPoller poller = new RemoteIndexPoller(mockClient, () -> false);
+            RemoteBuildStatusResponse response = poller.awaitVectorBuild(mockStatusRequest);
+
+            assertEquals(COMPLETED_INDEX_BUILD, response.getTaskStatus());
+            assertEquals(MOCK_FILE_NAME, response.getFileName());
+            verify(mockClient, times(3)).getBuildStatus(mockStatusRequest);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * If the service throttles every status request, the poller keeps backing off until the client timeout and then
+     * reports a timeout.
+     */
+    public void testAwaitVectorBuildThrottledUntilTimeout() {
+        try (MockedStatic<KNNSettings> knnSettingsStaticMock = Mockito.mockStatic(KNNSettings.class)) {
+            knnSettingsStaticMock.when(KNNSettings::state).thenReturn(knnSettingsMock);
+
+            when(KNNSettings.getRemoteBuildClientTimeout()).thenReturn(TimeValue.timeValueMillis(200));
+            when(KNNSettings.getRemoteBuildClientPollInterval()).thenReturn(TimeValue.timeValueMillis(10));
+
+            when(mockClient.getBuildStatus(mockStatusRequest)).thenThrow(new RemoteIndexThrottledException(429, null));
+
+            RemoteIndexPoller poller = new RemoteIndexPoller(mockClient, () -> false);
+            InterruptedException exception = assertThrows(InterruptedException.class, () -> poller.awaitVectorBuild(mockStatusRequest));
+
+            assertTrue(exception.getMessage().contains("timed out"));
+            // Backoff caps at 40ms, so within a 200ms timeout the poller must have retried more than once
+            verify(mockClient, org.mockito.Mockito.atLeast(2)).getBuildStatus(mockStatusRequest);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

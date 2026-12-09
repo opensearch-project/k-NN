@@ -34,6 +34,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.AccessController;
+import java.security.PrivilegedActionException;
 import java.security.PrivilegedExceptionAction;
 
 import static org.apache.hc.core5.http.HttpStatus.SC_OK;
@@ -144,6 +145,9 @@ public class RemoteIndexHTTPClient implements RemoteIndexClient, Closeable {
         }
         try {
             String response = AccessController.doPrivileged((PrivilegedExceptionAction<String>) () -> httpClient.execute(request, body -> {
+                if (RemoteIndexThrottledException.isThrottled(body.getCode())) {
+                    throw new RemoteIndexThrottledException(body);
+                }
                 if (body.getCode() < SC_OK || body.getCode() > HttpStatus.SC_MULTIPLE_CHOICES) {
                     throw new IOException("Failed to submit status request, got status code: " + body.getCode());
                 }
@@ -155,6 +159,12 @@ public class RemoteIndexHTTPClient implements RemoteIndexClient, Closeable {
                 response
             );
             return RemoteBuildStatusResponse.fromXContent(parser);
+        } catch (PrivilegedActionException e) {
+            // Throttling is handled by the caller, which waits and polls again
+            if (e.getException() instanceof RemoteIndexThrottledException throttled) {
+                throw throttled;
+            }
+            throw new IOException("Failed to execute HTTP request", e);
         } catch (Exception e) {
             throw new IOException("Failed to execute HTTP request", e);
         }
