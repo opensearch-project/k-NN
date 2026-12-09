@@ -29,10 +29,14 @@ import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.KnnCollector;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopKnnCollector;
+import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.ByteBuffersDirectory;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FilterDirectory;
 import org.apache.lucene.util.VectorUtil;
 import org.apache.lucene.store.IOContext;
+import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
 import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.util.StringHelper;
@@ -48,6 +52,10 @@ import org.opensearch.knn.memoryoptsearch.faiss.MMapFloatVectorValues;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.opensearch.knn.index.codec.util.KNNCodecUtil.updateVectorFileAccessHint;
 
 public class KNN1040HalfFloatFlatVectorsReaderTests extends KNNTestCase {
 
@@ -246,6 +254,103 @@ public class KNN1040HalfFloatFlatVectorsReaderTests extends KNNTestCase {
                 assertEquals(1, mergeInstance.getFloatVectorValues(FIELD_NAME).size());
                 mergeInstance.finishMerge();
                 assertEquals(1, reader.getFloatVectorValues(FIELD_NAME).size());
+            }
+        }
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenOpenedWithRandomHintOnMmap_thenOpensSequentialMergeInput() {
+        // 3000 vectors * 4 dims * 2 bytes = 24 KiB (> both 4 KiB and 16 KiB OS page sizes).
+        final int numVectors = 3000;
+        final float[][] vectors = new float[numVectors][DIMENSION];
+        for (int i = 0; i < numVectors; i++) {
+            vectors[i] = new float[] { i * 0.25f, -i * 0.25f, 1.5f, -2.5f };
+        }
+        try (MMapDirectory dir = new MMapDirectory(createTempDir())) {
+            dir.setReadAdvice(MMapDirectory.ADVISE_BY_CONTEXT);
+            final SegmentReadState readState = writeRawSegment(dir, vectors, VectorSimilarityFunction.EUCLIDEAN);
+            final Set<String> randomOpens = ConcurrentHashMap.newKeySet();
+            final Set<String> sequentialMergeOpens = ConcurrentHashMap.newKeySet();
+            final Directory trackingDir = new FilterDirectory(dir) {
+                @Override
+                public IndexInput openInput(final String name, final IOContext context) throws java.io.IOException {
+                    if (context.context() == IOContext.Context.MERGE && context.hints().contains(DataAccessHint.SEQUENTIAL)) {
+                        sequentialMergeOpens.add(name);
+                    } else if (context.hints().contains(DataAccessHint.RANDOM)) {
+                        randomOpens.add(name);
+                    }
+                    return super.openInput(name, context);
+                }
+            };
+            final SegmentReadState trackedState = new SegmentReadState(
+                trackingDir,
+                readState.segmentInfo,
+                readState.fieldInfos,
+                readState.context,
+                readState.segmentSuffix
+            );
+
+            final FlatVectorsReader reader = newReader(updateVectorFileAccessHint(trackedState));
+            try {
+                assertTrue(randomOpens.toString(), randomOpens.stream().anyMatch(name -> name.endsWith(".vec")));
+                assertTrue(sequentialMergeOpens.isEmpty());
+
+                final FlatVectorsReader mergeInstance = reader.getMergeInstance();
+                if (MMapDirectory.supportsMadvise()) {
+                    assertNotSame(reader, mergeInstance);
+                    assertTrue(
+                        "Merge instance must open .vec with MERGE+SEQUENTIAL: " + sequentialMergeOpens,
+                        sequentialMergeOpens.stream().anyMatch(name -> name.endsWith(".vec"))
+                    );
+                }
+                mergeInstance.checkIntegrity();
+                final FloatVectorValues mergeValues = mergeInstance.getFloatVectorValues(FIELD_NAME);
+                assertEquals(numVectors, mergeValues.size());
+                assertArrayEquals(reader.getFloatVectorValues(FIELD_NAME).vectorValue(0), mergeValues.vectorValue(0), 0.0f);
+                assertArrayEquals(
+                    reader.getFloatVectorValues(FIELD_NAME).vectorValue(numVectors - 1),
+                    mergeValues.vectorValue(numVectors - 1),
+                    0.0f
+                );
+
+                // Sequential search hint also works and can reuse the already-open merge sequential input.
+                final FloatVectorValues seqValues = reader.getFloatVectorValues(FIELD_NAME, DataAccessHint.SEQUENTIAL);
+                assertEquals(numVectors, seqValues.size());
+                assertArrayEquals(mergeValues.vectorValue(0), seqValues.vectorValue(0), 0.0f);
+
+                // Closing a merge copy must not close the owning reader.
+                mergeInstance.finishMerge();
+                mergeInstance.close();
+                assertEquals(numVectors, reader.getFloatVectorValues(FIELD_NAME).size());
+            } finally {
+                reader.close();
+            }
+
+            expectThrows(AlreadyClosedException.class, reader::getMergeInstance);
+        }
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenVectorFileDeletedAfterOpen_thenFallsBackToOriginalInput() {
+        final int numVectors = 3000;
+        final float[][] vectors = new float[numVectors][DIMENSION];
+        for (int i = 0; i < numVectors; i++) {
+            vectors[i] = new float[] { 1.0f, 2.0f, 3.0f, 4.0f };
+        }
+        try (MMapDirectory dir = new MMapDirectory(createTempDir())) {
+            dir.setReadAdvice(MMapDirectory.ADVISE_BY_CONTEXT);
+            final SegmentReadState readState = writeRawSegment(dir, vectors, VectorSimilarityFunction.EUCLIDEAN);
+            try (FlatVectorsReader reader = newReader(updateVectorFileAccessHint(readState))) {
+                final String vecFileName = IndexFileNames.segmentFileName(
+                    readState.segmentInfo.name,
+                    readState.segmentSuffix,
+                    KNN1040HalfFloatFlatVectorsFormat.VECTOR_DATA_EXTENSION
+                );
+                dir.deleteFile(vecFileName);
+
+                final FlatVectorsReader mergeInstance = reader.getMergeInstance();
+                assertSame(reader, mergeInstance);
+                assertEquals(numVectors, mergeInstance.getFloatVectorValues(FIELD_NAME).size());
             }
         }
     }
