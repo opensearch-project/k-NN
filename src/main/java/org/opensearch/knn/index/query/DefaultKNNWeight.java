@@ -8,10 +8,12 @@ package org.opensearch.knn.index.query;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.QueryTimeout;
 import org.apache.lucene.index.SegmentReader;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.util.Version;
+import org.opensearch.common.Nullable;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -40,8 +42,8 @@ import static org.opensearch.knn.plugin.stats.KNNCounter.GRAPH_QUERY_ERRORS;
 public class DefaultKNNWeight extends KNNWeight {
     private final NativeMemoryCacheManager nativeMemoryCacheManager;
 
-    public DefaultKNNWeight(KNNQuery query, float boost, Weight filterWeight) {
-        super(query, boost, filterWeight);
+    public DefaultKNNWeight(KNNQuery query, float boost, Weight filterWeight, @Nullable QueryTimeout queryTimeout) {
+        super(query, boost, filterWeight, queryTimeout);
         this.nativeMemoryCacheManager = NativeMemoryCacheManager.getInstance();
     }
 

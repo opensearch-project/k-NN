@@ -263,7 +263,7 @@ public class KNNQuery extends Query {
             if (isMemoryOptimizedSearch) {
                 return new ProfileMemoryOptKNNWeight(this, boost, filterWeight, searcher, kOverride, profile);
             }
-            return new ProfileDefaultKNNWeight(this, boost, filterWeight, profile);
+            return new ProfileDefaultKNNWeight(this, boost, filterWeight, searcher.getTimeout(), profile);
         }
 
         if (isMemoryOptimizedSearch) {
@@ -272,7 +272,7 @@ public class KNNQuery extends Query {
         }
 
         // Using native library to perform search on index.
-        return new DefaultKNNWeight(this, boost, filterWeight);
+        return new DefaultKNNWeight(this, boost, filterWeight, searcher.getTimeout());
     }
 
     private Weight getFilterWeight(IndexSearcher searcher) throws IOException {
