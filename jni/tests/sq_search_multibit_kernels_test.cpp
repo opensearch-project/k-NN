@@ -29,11 +29,12 @@ const SqSearchImpl kAllImpls[] = {
     SqSearchImpl::X86Avx512Vnni, SqSearchImpl::Neon, SqSearchImpl::NeonDotProd,
 };
 
-// Independent reference: Lucene's int4DibitDotProduct / int4DotProductSinglePacked, bit by bit, in 64-bit.
+// Independent reference: Lucene's int4BitDotProduct / int4DibitDotProduct / int4DotProductSinglePacked, bit by bit,
+// in 64-bit.
 uint64_t referenceDot(const int32_t bits, const uint8_t* q, const uint8_t* d, const int32_t n) {
     uint64_t dot = 0;
-    if (bits == 2) {
-        for (int32_t plane = 0; plane < 2; ++plane) {
+    if (bits != 4) {
+        for (int32_t plane = 0; plane < bits; ++plane) {
             for (int32_t p = 0; p < 4; ++p) {
                 for (int32_t i = 0; i < n; ++i) {
                     for (int32_t bit = 0; bit < 8; ++bit) {
@@ -51,8 +52,8 @@ uint64_t referenceDot(const int32_t bits, const uint8_t* q, const uint8_t* d, co
     return dot;
 }
 
-// Query and document byte lengths for `n`: 2-bit 4n / 2n, 4-bit 2n / n.
-int32_t queryBytes(const int32_t bits, const int32_t n) { return bits == 2 ? 4 * n : 2 * n; }
+// Query and document byte lengths for `n`: 1-bit 4n / n, 2-bit 4n / 2n, 4-bit 2n / n.
+int32_t queryBytes(const int32_t bits, const int32_t n) { return bits == 4 ? 2 * n : 4 * n; }
 int32_t docBytes(const int32_t bits, const int32_t n) { return bits == 2 ? 2 * n : n; }
 
 // Fills like a real code: 4-bit query codes are 0..15 (one per byte); everything else is random bits, or all set.
@@ -132,7 +133,7 @@ TEST_P(SqSearchKernelTest, AutoSelectsFastestAvailable) {
     (void) cpu;
     SqSearchImpl expected = SqSearchImpl::Scalar;
 #if defined(KNN_SQ_SEARCH_X86)
-    if (bits == 2) {
+    if (bits != 4) {
         expected = cpu.avx512vpopcntdq ? SqSearchImpl::X86Avx512Popcnt
                  : cpu.avx512bw        ? SqSearchImpl::X86Avx512Bw
                  : cpu.avx2            ? SqSearchImpl::X86Avx2
@@ -144,7 +145,9 @@ TEST_P(SqSearchKernelTest, AutoSelectsFastestAvailable) {
                                   : SqSearchImpl::Scalar;
     }
 #elif defined(KNN_SQ_SEARCH_ARM)
-    expected = (bits == 4 && cpu.neonDotProd) ? SqSearchImpl::NeonDotProd : SqSearchImpl::Neon;
+    expected = bits == 1                         ? SqSearchImpl::Scalar
+             : (bits == 4 && cpu.neonDotProd) ? SqSearchImpl::NeonDotProd
+                                              : SqSearchImpl::Neon;
 #endif
     EXPECT_EQ(kernel.impl, expected) << "auto picked " << sqSearchImplName(kernel.impl);
 }
@@ -152,12 +155,17 @@ TEST_P(SqSearchKernelTest, AutoSelectsFastestAvailable) {
 TEST_P(SqSearchKernelTest, RejectsImplementationsForOtherWidths) {
     const int32_t bits = GetParam();
     SqSearchKernel kernel;
-    // VPOPCNTDQ is a 2-bit-only kernel; VNNI and NEON dotprod are 4-bit-only kernels.
-    for (SqSearchImpl impl : bits == 2 ? std::vector<SqSearchImpl>{SqSearchImpl::X86Avx512Vnni, SqSearchImpl::NeonDotProd}
-                                       : std::vector<SqSearchImpl>{SqSearchImpl::X86Avx512Popcnt}) {
+    // VPOPCNTDQ is a 1- and 2-bit kernel; VNNI and NEON dotprod are 4-bit only; this header has no NEON 1-bit kernel.
+    std::vector<SqSearchImpl> rejected {SqSearchImpl::X86Avx512Vnni, SqSearchImpl::NeonDotProd};
+    if (bits == 1) {
+        rejected.push_back(SqSearchImpl::Neon);
+    } else if (bits == 4) {
+        rejected = {SqSearchImpl::X86Avx512Popcnt};
+    }
+    for (SqSearchImpl impl : rejected) {
         EXPECT_FALSE(resolveSqSearchKernel(bits, impl, kernel)) << sqSearchImplName(impl);
     }
-    EXPECT_FALSE(resolveSqSearchKernel(1, SqSearchImpl::Scalar, kernel));
+    EXPECT_FALSE(resolveSqSearchKernel(3, SqSearchImpl::Scalar, kernel));
     EXPECT_FALSE(resolveSqSearchKernel(8, SqSearchImpl::Auto, kernel));
     EXPECT_TRUE(resolveSqSearchKernel(bits, SqSearchImpl::Scalar, kernel));
 }
@@ -320,7 +328,7 @@ TEST_P(SqSearchKernelTest, BulkScoringMatchesReference) {
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Bits, SqSearchKernelTest, ::testing::Values(2, 4),
+INSTANTIATE_TEST_SUITE_P(Bits, SqSearchKernelTest, ::testing::Values(1, 2, 4),
                          [](const ::testing::TestParamInfo<int32_t>& info) { return "B" + std::to_string(info.param); });
 
 }  // namespace
