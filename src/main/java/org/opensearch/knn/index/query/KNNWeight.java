@@ -8,6 +8,7 @@ package org.opensearch.knn.index.query;
 import java.util.Locale;
 
 import com.google.common.annotations.VisibleForTesting;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.index.FieldInfo;
@@ -93,12 +94,16 @@ public abstract class KNNWeight extends Weight {
 
     protected final QuantizationService quantizationService;
     private final KnnExplanation knnExplanation;
+    /**
+     * The search's {@link QueryTimeout} (task cancellation or request timeout), or null when the search has none.
+     * Exact search stops once it fires, and a timed-out approximate search keeps its partial results instead of
+     * falling back to exact search.
+     */
+    @Getter(AccessLevel.PROTECTED)
+    @Nullable
+    private final QueryTimeout queryTimeout;
 
-    public KNNWeight(KNNQuery query, float boost) {
-        this(query, boost, null);
-    }
-
-    public KNNWeight(KNNQuery query, float boost, Weight filterWeight) {
+    public KNNWeight(KNNQuery query, float boost, Weight filterWeight, @Nullable QueryTimeout queryTimeout) {
         super(query);
         assert query != null : "query must not be null";
         this.knnQuery = query;
@@ -107,6 +112,7 @@ public abstract class KNNWeight extends Weight {
         this.exactSearcher = DEFAULT_EXACT_SEARCHER;
         this.quantizationService = QuantizationService.getInstance();
         this.knnExplanation = new KnnExplanation();
+        this.queryTimeout = queryTimeout;
     }
 
     public static void initialize(ModelDao modelDao) {
@@ -784,17 +790,7 @@ public abstract class KNNWeight extends Weight {
         return false;
     }
 
-    /**
-     * The search's {@link QueryTimeout} (task cancellation or request timeout), or null when this weight doesn't honor
-     * it. Weights that honor timeouts override this.
-     */
-    @Nullable
-    protected QueryTimeout getQueryTimeout() {
-        return null;
-    }
-
     private boolean isQueryTimedOut() {
-        final QueryTimeout queryTimeout = getQueryTimeout();
         return queryTimeout != null && queryTimeout.shouldExit();
     }
 

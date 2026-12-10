@@ -26,7 +26,6 @@ import org.apache.lucene.search.knn.TopKnnCollectorManager;
 import org.apache.lucene.util.BitSet;
 import org.apache.lucene.util.BitSetIterator;
 import org.apache.lucene.util.Bits;
-import org.opensearch.common.Nullable;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.engine.KNNEngine;
@@ -55,14 +54,12 @@ public class MemoryOptimizedKNNWeight extends KNNWeight {
     private static final KnnSearchStrategy.Hnsw DEFAULT_HNSW_SEARCH_STRATEGY = new KnnSearchStrategy.Hnsw(0);
 
     private final KnnCollectorManager knnCollectorManager;
-    @Nullable
-    private final QueryTimeout queryTimeout;
     @Setter
     private ReentrantKnnCollectorManager reentrantKNNCollectorManager;
 
     public MemoryOptimizedKNNWeight(KNNQuery query, float boost, final Weight filterWeight, IndexSearcher searcher, Integer k) {
-        super(query, boost, filterWeight);
-        this.queryTimeout = searcher.getTimeout();
+        super(query, boost, filterWeight, searcher.getTimeout());
+        final QueryTimeout queryTimeout = getQueryTimeout();
 
         if (k != null && k > 0) {
             // ANN Search
@@ -90,12 +87,6 @@ public class MemoryOptimizedKNNWeight extends KNNWeight {
                 queryTimeout
             );
         }
-    }
-
-    @Override
-    @Nullable
-    protected QueryTimeout getQueryTimeout() {
-        return queryTimeout;
     }
 
     @Override
