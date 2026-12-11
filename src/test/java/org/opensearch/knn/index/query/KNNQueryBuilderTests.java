@@ -232,13 +232,28 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         return mockFieldType;
     }
 
+    /**
+     * Mocks a QueryShardContext with mocked index settings, since the query path reads whether the index is warm.
+     */
+    private static QueryShardContext mockQueryShardContext() {
+        return mockQueryShardContext(false);
+    }
+
+    private static QueryShardContext mockQueryShardContext(final boolean isWarmIndex) {
+        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        IndexSettings indexSettings = mock(IndexSettings.class);
+        when(indexSettings.isWarmIndex()).thenReturn(isWarmIndex);
+        when(mockQueryShardContext.getIndexSettings()).thenReturn(indexSettings);
+        return mockQueryShardContext;
+    }
+
     public void testDoToQuery_Normal() {
         // Make query builder with a query vector
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -268,7 +283,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -300,7 +315,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -498,7 +513,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             .maxDistance(MAX_DISTANCE)
             .build();
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BINARY);
@@ -530,7 +545,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             .build();
 
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
@@ -601,7 +616,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
                 .maxDistance(MAX_DISTANCE)
                 .build();
 
-            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            QueryShardContext mockQueryShardContext = mockQueryShardContext();
             KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
             when(mockQueryShardContext.index()).thenReturn(dummyIndex);
             when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
@@ -742,7 +757,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             .vector(queryVector)
             .maxDistance(MAX_DISTANCE)
             .build();
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -758,7 +773,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             .vector(queryVector)
             .minScore(MIN_SCORE)
             .build();
-        QueryShardContext mockQueryShardContext2 = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext2 = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField2 = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext2.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField2.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -780,7 +795,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -816,7 +831,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -852,7 +867,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
         // Mocking
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -880,7 +895,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
     public void testDoToQuery_WhenknnQueryWithFilterAndFaissEngine_thenSuccess() {
         // Given
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         MethodComponentContext methodComponentContext = new MethodComponentContext(
@@ -911,7 +926,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
     public void testDoToQuery_ThrowsIllegalArgumentExceptionForUnknownMethodParameter() {
 
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
         when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
@@ -936,7 +951,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
     public void testDoToQuery_whenknnQueryWithFilterAndNmsLibEngine_thenException() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K, TERM_QUERY);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         MethodComponentContext methodComponentContext = new MethodComponentContext(
@@ -1003,7 +1018,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
 
             // Query shard context
             Index dummyIndex = new Index("dummy", "dummy");
-            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            QueryShardContext mockQueryShardContext = mockQueryShardContext();
             when(mockQueryShardContext.index()).thenReturn(dummyIndex);
 
             // Field type
@@ -1059,11 +1074,115 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         }
     }
 
+    public void testDoToQuery_whenWarmIndex_thenMemoryOptimizedSearch() {
+        for (VectorDataType vectorDataType : List.of(VectorDataType.FLOAT, VectorDataType.BYTE, VectorDataType.BINARY)) {
+            final float[] queryVector = vectorDataType == VectorDataType.BINARY ? new float[] { 77f } : QUERY_VECTOR;
+            final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+
+            final Query warmQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, true);
+            final Query hotQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, false);
+
+            assertEquals(NativeEngineKnnVectorQuery.class, warmQuery.getClass());
+            assertTrue(((NativeEngineKnnVectorQuery) warmQuery).getKnnQuery().isMemoryOptimizedSearch());
+            assertEquals(KNNQuery.class, hotQuery.getClass());
+            assertFalse(((KNNQuery) hotQuery).isMemoryOptimizedSearch());
+        }
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenRadialSearch_thenMemoryOptimizedRadius() {
+        final KNNQueryBuilder maxDistanceQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .maxDistance(MAX_DISTANCE)
+            .build();
+        final KNNQueryBuilder minScoreQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .minScore(MIN_SCORE)
+            .build();
+
+        final KNNQuery warmMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+        final KNNQuery warmMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+
+        assertTrue(warmMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(
+            MemoryOptimizedSearchScoreConverter.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2),
+            warmMaxDistanceQuery.getRadius(),
+            0
+        );
+        assertFalse(hotMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2), hotMaxDistanceQuery.getRadius(), 0);
+        assertTrue(warmMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(MemoryOptimizedSearchScoreConverter.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), warmMinScoreQuery.getRadius(), 0);
+        assertFalse(hotMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), hotMinScoreQuery.getRadius(), 0);
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenLuceneEngine_thenLuceneQuery() {
+        final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
+
+        final Query query = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.LUCENE, VectorDataType.FLOAT, true);
+
+        assertEquals(LuceneEngineKnnVectorQuery.class, query.getClass());
+    }
+
+    private Query doToQueryWithWarmIndex(
+        final KNNQueryBuilder knnQueryBuilder,
+        final KNNEngine knnEngine,
+        final VectorDataType vectorDataType,
+        final boolean isWarmIndex
+    ) {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any())).thenReturn(false);
+
+            QueryShardContext mockQueryShardContext = mockQueryShardContext(isWarmIndex);
+            when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
+            KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+            when(mockKNNVectorField.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(mockKNNVectorField.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(mockKNNVectorField.getVectorDataType()).thenReturn(vectorDataType);
+            when(mockKNNVectorField.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            MethodComponentContext methodComponentContext = new MethodComponentContext(
+                org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+                ImmutableMap.of()
+            );
+            KNNMethodContext knnMethodContext = new KNNMethodContext(knnEngine, SpaceType.L2, methodComponentContext);
+            when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(
+                getMappingConfigForMethodMapping(knnMethodContext, vectorDataType == VectorDataType.BINARY ? 8 : 4)
+            );
+            when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+
+            return knnQueryBuilder.doToQuery(mockQueryShardContext);
+        }
+    }
+
     @SneakyThrows
     public void testDoToQuery_FromModel() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
 
@@ -1183,7 +1302,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
     public void testDoToQuery_InvalidDimensions() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(getDefaultKNNMethodContext(), 400));
@@ -1207,7 +1326,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         float[] queryVector = { 0.0f, 0.0f, 0.0f, 0.0f };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -1229,7 +1348,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         float[] queryVector = { 0.0f, 0.0f, 0.0f, 0.0f };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BYTE);
@@ -1254,7 +1373,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         float[] queryVector = { 1.0f, Float.NaN, 3.0f, 4.0f };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -1273,7 +1392,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         float[] queryVector = { 1.0f, Float.POSITIVE_INFINITY, 3.0f, 4.0f };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
@@ -1457,7 +1576,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
                 .build();
 
             KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
-            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            QueryShardContext mockQueryShardContext = mockQueryShardContext();
             Index dummyIndex = new Index("dummy", "dummy");
             when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
             when(mockQueryShardContext.index()).thenReturn(dummyIndex);
@@ -1490,7 +1609,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             .build();
 
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         Index dummyIndex = new Index("dummy", "dummy");
         when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
@@ -1600,7 +1719,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         byte[] expectedQueryVector = { 1, 2, 3, 4 };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BINARY);
@@ -1615,7 +1734,7 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         float[] queryVector = { 1.0f, 2.0f, 3.0f, 4.0f };
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
         Index dummyIndex = new Index("dummy", "dummy");
-        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        QueryShardContext mockQueryShardContext = mockQueryShardContext();
         KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BINARY);

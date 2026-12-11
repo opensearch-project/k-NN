@@ -29,6 +29,20 @@ public class MemoryOptimizedSearchSupportSpec {
      * @return True if memory optimized search should be used otherwise False.
      */
     public static boolean isSupportedFieldType(final KNNVectorFieldType fieldType, final String indexName) {
+        return isSupportedFieldType(fieldType, indexName, false);
+    }
+
+    /**
+     * Determines whether a memory optimized searching should be applied during search.
+     * In addition to {@link #isSupportedFieldType(KNNVectorFieldType, String)}, it enables memory optimized searching for
+     * eligible fields of a warm index created on or after the minimum supported version.
+     *
+     * @param fieldType Field type
+     * @param indexName Name of the index
+     * @param isWarmIndex Whether the shard belongs to a warm index
+     * @return True if memory optimized search should be used otherwise False.
+     */
+    public static boolean isSupportedFieldType(final KNNVectorFieldType fieldType, final String indexName, final boolean isWarmIndex) {
         // If the field is configured to always use memory optimized search, return true
         if (fieldType.isAlwaysUseMemoryOptimizedSearch()) {
             return true;
@@ -52,6 +66,12 @@ public class MemoryOptimizedSearchSupportSpec {
                     );
                 }
 
+                return true;
+            }
+
+            if (isWarmIndex
+                && fieldType.getIndexCreatedVersion() != null
+                && fieldType.getIndexCreatedVersion().onOrAfter(MIN_VERSION_SUPPORTS_MEM_OPT_SEARCH)) {
                 return true;
             }
 
