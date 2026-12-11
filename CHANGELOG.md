@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Add bulk SIMD scoring for SQ 2-bit and 4-bit HNSW search with runtime-dispatched kernels [#3669](https://github.com/opensearch-project/k-NN/pull/3669)
 * Add support for reading the full-precision vector data with Direct I/O [#3701](https://github.com/opensearch-project/k-NN/pull/3701)
 * Support multi-layer CAGRA HNSW graphs (`base_level_only=false`) in memory-optimized search, and fix an off-by-one in `numLevels` that skipped the top level of Faiss HNSW graphs [#3675](https://github.com/opensearch-project/k-NN/issues/3675)
+* Read prefetched ranges of Direct I/O vector data on a new read pool [#3730](https://github.com/opensearch-project/k-NN/pull/3730)
 
 ### Maintenance
 * Establish a separate Mend dependency baseline for the 2.19 maintenance branch [#3665](https://github.com/opensearch-project/k-NN/pull/3665).
@@ -26,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Fix Windows JNI build with CMake 4.5.0 by replacing `--parallel` flag with `-- -j` in `buildJniLib` task [#3713](https://github.com/opensearch-project/k-NN/pull/3713)
 
 ### Bug Fixes
+* Back off on throttled remote build status polls instead of failing the build [#3737](https://github.com/opensearch-project/k-NN/pull/3737)
 * Re-apply the AVX512 SPR FP16 bulk similarity chunked prefetch from #3341, lost in #3190 [#3732](https://github.com/opensearch-project/k-NN/pull/3732)
 * Fix native scoring reading vectors from the wrong address when a field's vector data spans more than one mmap chunk [#3728](https://github.com/opensearch-project/k-NN/pull/3728)
 * Fix memory-optimized search losing the exhausted search budget signal when ANN returns no hits [#3709](https://github.com/opensearch-project/k-NN/pull/3709)
@@ -49,6 +51,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Enhancements
 * Cache the `knn.feature.prefetch.enabled` feature flag and update it on cluster setting changes, instead of looking up cluster settings on every bulk score call [#3720](https://github.com/opensearch-project/k-NN/pull/3720)
+* Inline and prefetch SQ 2-bit and 4-bit native bulk scoring [#3727](https://github.com/opensearch-project/k-NN/pull/3727)
+* Score the vectors stored in the FAISS file (for example FP16 codes with native SIMD) in exact search with memory-optimized search, instead of reading the full precision flat vectors [#3723](https://github.com/opensearch-project/k-NN/pull/3723)
 * Add AVX-512 kernels for SQ 2-bit and 4-bit distance computation during indexing [#3667](https://github.com/opensearch-project/k-NN/pull/3667)
 * Add SIMD kernels for SQ 2-bit and 4-bit distance computation during indexing [#3655](https://github.com/opensearch-project/k-NN/pull/3655)
 * Score ADC queries from a precomputed per-query table instead of a per-dimension loop [#3633](https://github.com/opensearch-project/k-NN/pull/3633)
@@ -58,3 +62,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Report `exact_search` timings in the Profile API for nested k-NN queries with `expand_nested_docs` on the Lucene engine [#3579](https://github.com/opensearch-project/k-NN/pull/3579)
 * Remove synchronized keyword from KNNSettings class during Instance creation and made instance creation final [#3630](https://github.com/opensearch-project/k-NN/pull/3630)
 * Send `half_float` vectors to the remote vector index build service as fp16 instead of fp32 [#3608](https://github.com/opensearch-project/k-NN/pull/3608)
+* Report warmup skip status and per-index skipped fields in the warmup API response [#3592](https://github.com/opensearch-project/k-NN/pull/3592)

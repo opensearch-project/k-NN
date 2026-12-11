@@ -5,20 +5,24 @@
 
 package org.opensearch.knn.integ;
 
+import com.carrotsearch.randomizedtesting.annotations.TimeoutSuite;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
+import org.apache.lucene.tests.util.TimeUnits;
 import org.opensearch.client.Request;
 import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.knn.KNNRestTestCase;
-
+import org.opensearch.knn.common.KNNConstants;
 import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.engine.faiss.QFrameBitEncoder;
+import org.opensearch.knn.index.store.DirectIOTestUtils;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,11 +38,13 @@ import static org.opensearch.knn.common.KNNConstants.METHOD_HNSW;
  * ids in the same order, scores within {@link #SCORE_ULP_TOLERANCE} float32 units in the last place, a reconstructed
  * {@code _source} equal to the bit, and the setting's own behaviour.
  *
- * <p>No case asserts which input a file was read through, because a node that cannot open an {@code O_DIRECT}
- * descriptor returns exactly these answers, so there is nothing here to skip on. Which input a field's vectors come
- * from is proven by {@code DirectIOSliceTests} and the unit tests under {@code index.store}. That these cases do read
- * through {@code O_DIRECT} is shown by corrupting every byte that buffer serves: each one that reads vector data then fails.
+ * <p>Only the read pool cases assert which input a file was read through, and they skip where the test JVM cannot open
+ * {@code O_DIRECT}. The others need not: a node without it returns exactly these answers. Which input a field's vectors
+ * come from is proven by {@code DirectIOSliceTests} and the unit tests under {@code index.store}. That these cases do
+ * read through {@code O_DIRECT} is shown by corrupting every byte that buffer serves: each one that reads vector data fails.
  */
+// The fixtures' merges can take the class past the test framework's 20-minute suite limit on a slow runner.
+@TimeoutSuite(millis = 60 * TimeUnits.MINUTE)
 public class DirectIOIT extends KNNRestTestCase {
 
     private static final String DIRECT_IO_SETTING = KNNSettings.INDEX_KNN_DIRECT_IO_RESCORE_ENABLED;
@@ -50,6 +56,13 @@ public class DirectIOIT extends KNNRestTestCase {
 
     // 1,024 half floats is 2,048 bytes, so 6,000 documents is 12,288,000 bytes.
     private static final int HALF_FLOAT_DOC_COUNT = 6000;
+
+    // 1,024 bytes, or 8,192 bits, by 12,000 documents is 12,288,000 bytes.
+    private static final int BYTE_DOC_COUNT = 12_000;
+    private static final int BINARY_DIMENSION = 8192;
+
+    // A filtered exact search scores every match when they are no more than k.
+    private static final int STAGED_MATCHES = 150;
 
     private static final int K = 10;
     private static final String SECOND_FIELD = "second_field";
@@ -73,15 +86,9 @@ public class DirectIOIT extends KNNRestTestCase {
         final float[][] vectors = createEligibleFaissIndex("direct-io-on", true);
         final float[][] offVectors = createEligibleFaissIndex("direct-io-off", false);
         assertArrayEquals("the two fixtures must hold the same vectors", vectors[0], offVectors[0], 0.0f);
-        final String onBody = knnSearch("direct-io-on", FIELD_NAME, vectors[0], K);
-        final String offBody = knnSearch("direct-io-off", FIELD_NAME, vectors[0], K);
-        assertEquals(K, parseIds(onBody).size());
-        assertEquals("the ids and their order must not change", parseIds(offBody), parseIds(onBody));
-        assertScoresEqualWithinUlps(parseScores(offBody), parseScores(onBody), "an index created on");
-
-        // The approximate search above scores from the faiss index rather than from the vector data file, so it
-        // cannot see a wrong read of that file. These two read it: an exact search forced by a filter, which scores
-        // the candidates from the file, and the derived source reconstruction of one document.
+        // Each index builds its own graph, and two graphs can differ in an approximate search's last hits, so the
+        // approximate search is only checked to answer.
+        assertEquals(K, parseIds(knnSearch("direct-io-on", FIELD_NAME, vectors[0], K)).size());
         final String onExact = exactSearch("direct-io-on", vectors[0], 0);
         final String offExact = exactSearch("direct-io-off", offVectors[0], 0);
         assertEquals("the exact search ids must not change", parseIds(offExact), parseIds(onExact));
@@ -122,12 +129,15 @@ public class DirectIOIT extends KNNRestTestCase {
     public void testTwoIndicesOneOnOneOffAnswerEqual() throws Exception {
         final float[][] onVectors = createEligibleFaissIndex("direct-io-pair-on", true);
         final float[][] offVectors = createEligibleFaissIndex("direct-io-pair-off", false);
-        final String onBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
-        final String offBody = knnSearch("direct-io-pair-off", FIELD_NAME, offVectors[2], K);
-        assertEquals(parseIds(offBody), parseIds(onBody));
-        assertScoresEqualWithinUlps(parseScores(offBody), parseScores(onBody), "two indices, one on and one off");
+        // Each index builds its own graph, and two graphs can differ in an approximate search's last hits. An exact
+        // search forced by a filter scores the candidates from the vector data file, so both indices have one answer.
+        final String onExact = exactSearch("direct-io-pair-on", onVectors[2], 2);
+        final String offExact = exactSearch("direct-io-pair-off", offVectors[2], 2);
+        assertEquals(parseIds(offExact), parseIds(onExact));
+        assertScoresEqualWithinUlps(parseScores(offExact), parseScores(onExact), "two indices, one on and one off");
         // The wildcard rollback of the design, which must leave the answers alone. The pattern names only this test's
         // indices, because with the Security plugin a settings update on `*` also reaches the protected system indices.
+        final String onBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
         setDirectIO("direct-io-pair-*", false);
         final String afterBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
         assertEquals(parseIds(onBody), parseIds(afterBody));
@@ -319,6 +329,23 @@ public class DirectIOIT extends KNNRestTestCase {
             + K
             + ",\"filter\":{\"terms\":{\"_id\":[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\"]}}}}}}";
         assertQueryEqual("direct-io-query-paths", query, "filtered exact search");
+    }
+
+    // Filtered exact search on each data type stages its batches on the read pool and answers as the index off does.
+    public void testFilteredExactSearchStagesFloatVectors() throws Exception {
+        assertFilteredExactSearchStages(VectorDataType.FLOAT, ELIGIBLE_DIMENSION, ELIGIBLE_DOC_COUNT);
+    }
+
+    public void testFilteredExactSearchStagesByteVectors() throws Exception {
+        assertFilteredExactSearchStages(VectorDataType.BYTE, ELIGIBLE_DIMENSION, BYTE_DOC_COUNT);
+    }
+
+    public void testFilteredExactSearchStagesBinaryVectors() throws Exception {
+        assertFilteredExactSearchStages(VectorDataType.BINARY, BINARY_DIMENSION, BYTE_DOC_COUNT);
+    }
+
+    public void testFilteredExactSearchStagesHalfFloatVectors() throws Exception {
+        assertFilteredExactSearchStages(VectorDataType.HALF_FLOAT, ELIGIBLE_DIMENSION, HALF_FLOAT_DOC_COUNT);
     }
 
     public void testRadialByMaxDistance() throws Exception {
@@ -1082,6 +1109,132 @@ public class DirectIOIT extends KNNRestTestCase {
 
     private String stripScores(final String body) {
         return body.replaceAll("\"(_score|max_score)\":[0-9eE.+-]+", "\"$1\":0");
+    }
+
+    // Every stride-th document matches, 80 KiB of vector data apart, so a batch of 64 spans about 5 MiB of the file and
+    // the pool starts most of its groups before the search thread reaches them.
+    private void assertFilteredExactSearchStages(final VectorDataType dataType, final int dimension, final int docCount) throws Exception {
+        // Without O_DIRECT the file reads through the original input, which stages nothing.
+        DirectIOTestUtils.assumeDirectIOSupported();
+        final String index = "direct-io-staged-" + dataType.getValue();
+        final float[][] vectors = createStagingIndex(index, dataType, dimension, docCount);
+        final StringJoiner ids = new StringJoiner(",");
+        final int stride = docCount / STAGED_MATCHES;
+        for (int i = 0; i < STAGED_MATCHES; i++) {
+            ids.add("\"" + i * stride + "\"");
+        }
+        final String query = "{\"size\":"
+            + STAGED_MATCHES
+            + ",\"_source\":false,\"query\":{\"knn\":{\""
+            + FIELD_NAME
+            + "\":{\"vector\":"
+            + vectorAsJson(vectors[1])
+            + ",\"k\":"
+            + STAGED_MATCHES
+            + ",\"filter\":{\"terms\":{\"_id\":["
+            + ids
+            + "]}}}}}}";
+
+        awaitReadPoolIdle();
+        final long before = readPoolCompleted();
+        final String onBody = EntityUtils.toString(searchKNNIndex(index, query, STAGED_MATCHES).getEntity());
+        assertBusy(() -> assertTrue("the search gave the read pool work", readPoolCompleted() > before));
+
+        setDirectIO(index, false);
+        awaitReadPoolIdle();
+        final long idle = readPoolCompleted();
+        final String offBody = EntityUtils.toString(searchKNNIndex(index, query, STAGED_MATCHES).getEntity());
+        awaitReadPoolIdle();
+        assertEquals("an index that is off gives the read pool nothing", idle, readPoolCompleted());
+
+        assertEquals(dataType + ": every match is a hit", STAGED_MATCHES, parseIds(offBody).size());
+        assertEquals(dataType + ": the ids and their order", parseIds(offBody), parseIds(onBody));
+        assertScoresEqualWithinUlps(parseScores(offBody), parseScores(onBody), dataType + " filtered exact search");
+    }
+
+    // One merged segment over the floor, not compound, flushed before and after the merge.
+    private float[][] createStagingIndex(final String index, final VectorDataType dataType, final int dimension, final int docCount)
+        throws Exception {
+        final Settings settings = Settings.builder()
+            .put("index.knn", true)
+            .put("number_of_shards", 1)
+            .put("number_of_replicas", 0)
+            .put(DIRECT_IO_SETTING, true)
+            .build();
+        final boolean binary = dataType == VectorDataType.BINARY;
+        final String mapping = "{\"properties\":{\""
+            + FIELD_NAME
+            + "\":{\"type\":\"knn_vector\",\"dimension\":"
+            + dimension
+            + ",\"data_type\":\""
+            + dataType.getValue()
+            + "\",\"method\":{\"name\":\"hnsw\",\"space_type\":\""
+            + (binary ? SpaceType.HAMMING : SpaceType.L2).getValue()
+            + "\",\"engine\":\""
+            + FAISS_NAME
+            + "\",\"parameters\":{\"m\":8,\"ef_construction\":16}}}}}";
+        createKnnIndex(index, settings, mapping);
+        final int values = binary ? dimension / Byte.SIZE : dimension;
+        final float[][] vectors = dataType == VectorDataType.BYTE || binary
+            ? randomBytes(docCount, values)
+            : randomVectors(docCount, values);
+        bulkAddKnnDocsInChunks(index, FIELD_NAME, vectors);
+        flushIndex(index);
+        forceMergeKnnIndex(index, 1);
+        flushIndex(index);
+        // The segment APIs list the search reader's segments, and a shard with no search for index.search.idle.after
+        // (30 seconds by default) skips its scheduled refreshes, so the merged segment shows only after a refresh.
+        refreshIndex(index);
+        assertEquals(index + ": one segment", 1, getTotalSegmentCount(index));
+        final Request segments = new Request("GET", "/_cat/segments/" + index);
+        segments.addParameter("h", "compound");
+        assertEquals(index + ": not compound", "false", EntityUtils.toString(client().performRequest(segments).getEntity()).trim());
+        return vectors;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Long> readPoolStats() throws Exception {
+        final Response response = client().performRequest(new Request("GET", "/_nodes/stats/thread_pool"));
+        final Map<String, Object> nodes = (Map<String, Object>) entityAsMap(response).get("nodes");
+        final Map<String, Long> total = new HashMap<>();
+        for (final Object node : nodes.values()) {
+            final Map<String, Object> pools = (Map<String, Object>) ((Map<String, Object>) node).get("thread_pool");
+            final Map<String, Object> pool = (Map<String, Object>) pools.get(KNNConstants.DIRECT_IO_READ_THREAD_POOL);
+            assertNotNull("the node has the read pool", pool);
+            for (final String key : List.of("completed", "active", "queue")) {
+                total.merge(key, ((Number) pool.get(key)).longValue(), Long::sum);
+            }
+        }
+        return total;
+    }
+
+    private long readPoolCompleted() throws Exception {
+        return readPoolStats().get("completed");
+    }
+
+    // Idle in two snapshots in a row with one completed count: a task just taken from the queue is not yet active.
+    private void awaitReadPoolIdle() throws Exception {
+        assertBusy(() -> {
+            final Map<String, Long> first = readPoolStats();
+            final Map<String, Long> second = readPoolStats();
+            assertEquals(
+                "no pool task active or queued",
+                0L,
+                first.get("active") + first.get("queue") + second.get("active") + second.get("queue")
+            );
+            assertEquals("no pool task completed between two snapshots", first.get("completed"), second.get("completed"));
+        });
+    }
+
+    private float[][] randomBytes(final int count, final int values) {
+        final Random random = new Random(1_234L);
+        final float[][] vectors = new float[count][values];
+        for (int i = 0; i < count; i++) {
+            for (int j = 0; j < values; j++) {
+                vectors[i][j] = random.nextInt(256) - 128;
+            }
+        }
+        return vectors;
     }
 
     // Deterministic, so that two arms of a comparison query the same data.

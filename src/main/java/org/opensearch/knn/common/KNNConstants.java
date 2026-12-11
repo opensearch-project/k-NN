@@ -67,6 +67,8 @@ public class KNNConstants {
 
     public static final String KNN_THREAD_POOL_PREFIX = "knn";
     public static final String TRAIN_THREAD_POOL = "training";
+    /** The name of the thread pool that reads Direct I/O prefetch ranges. */
+    public static final String DIRECT_IO_READ_THREAD_POOL = "knn_direct_io_read";
 
     public static final String TRAINING_JOB_COUNT_FIELD_NAME = "training_job_count";
     public static final String NODES_KEY = "nodes";
