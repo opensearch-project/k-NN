@@ -12,9 +12,11 @@ import org.apache.lucene.codecs.hnsw.FlatVectorsScorer;
 import org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.KnnFloatVectorField;
+import org.apache.lucene.document.StoredField;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.StoredFields;
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.KnnFloatVectorQuery;
@@ -47,6 +49,7 @@ import org.opensearch.knn.index.codec.util.UnitTestCodec;
 public class Lucene99HnswVectorsFormatComponentTests extends KNNTestCase {
 
     private static final String FLOAT_VECTOR_FIELD = "float_field";
+    private static final String ID_FIELD = "id";
     private static final int DIMENSION = 4;
     private static final int NUM_DOCS = 4;
 
@@ -131,8 +134,11 @@ public class Lucene99HnswVectorsFormatComponentTests extends KNNTestCase {
 
             try (DirectoryReader reader = DirectoryReader.open(dir)) {
                 final IndexSearcher searcher = new IndexSearcher(reader);
-                final int queryDoc = 2;
-                final float[] query = floatVector(queryDoc);
+                // The randomized merge policy may reorder documents, so Lucene doc ids can't be used to tell which
+                // vector a hit holds. Resolve it through the stored id instead.
+                final StoredFields storedFields = searcher.storedFields();
+                final int queryId = 2;
+                final float[] query = floatVector(queryId);
 
                 final TopDocs topDocs = searcher.search(new KnnFloatVectorQuery(FLOAT_VECTOR_FIELD, query, NUM_DOCS), NUM_DOCS);
 
@@ -145,7 +151,7 @@ public class Lucene99HnswVectorsFormatComponentTests extends KNNTestCase {
                 // Find the exact match document and verify it exists with score 1.0
                 boolean exactMatchFound = false;
                 for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
-                    if (scoreDoc.doc == queryDoc) {
+                    if (storedId(storedFields, scoreDoc.doc) == queryId) {
                         assertEquals("exact-match score must be 1.0", 1.0f, scoreDoc.score, 1e-6f);
                         exactMatchFound = true;
                         break;
@@ -156,8 +162,9 @@ public class Lucene99HnswVectorsFormatComponentTests extends KNNTestCase {
                 // Every hit's score must equal the Euclidean similarity for that doc, and scores must be descending.
                 float previousScore = Float.MAX_VALUE;
                 for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
-                    final float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, floatVector(scoreDoc.doc));
-                    assertEquals("score mismatch for doc " + scoreDoc.doc, expected, scoreDoc.score, 1e-6f);
+                    final int id = storedId(storedFields, scoreDoc.doc);
+                    final float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, floatVector(id));
+                    assertEquals("score mismatch for id " + id, expected, scoreDoc.score, 1e-6f);
                     assertTrue("scores must be in descending order", scoreDoc.score <= previousScore);
                     previousScore = scoreDoc.score;
                 }
@@ -171,12 +178,17 @@ public class Lucene99HnswVectorsFormatComponentTests extends KNNTestCase {
         try (IndexWriter writer = new IndexWriter(dir, iwc)) {
             for (int i = 0; i < NUM_DOCS; i++) {
                 final Document doc = new Document();
+                doc.add(new StoredField(ID_FIELD, i));
                 doc.add(new KnnFloatVectorField(FLOAT_VECTOR_FIELD, floatVector(i), VectorSimilarityFunction.EUCLIDEAN));
                 writer.addDocument(doc);
             }
             writer.forceMerge(1);
             writer.commit();
         }
+    }
+
+    private static int storedId(final StoredFields storedFields, final int docId) throws Exception {
+        return storedFields.document(docId).getField(ID_FIELD).numericValue().intValue();
     }
 
     private static float[] floatVector(final int seed) {
