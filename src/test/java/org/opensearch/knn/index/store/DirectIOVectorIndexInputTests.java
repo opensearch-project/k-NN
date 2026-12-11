@@ -31,6 +31,7 @@ import org.apache.lucene.util.IOFunction;
 import org.mockito.MockedStatic;
 import org.opensearch.common.CheckedRunnable;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.OpenSearchExecutors;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
 import org.opensearch.knn.index.codec.scorer.PrefetchHelper;
@@ -54,12 +55,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 import static org.opensearch.knn.common.KNNConstants.DIRECT_IO_READ_THREAD_POOL;
 import static org.opensearch.knn.index.store.DirectIOTestUtils.INDEX_UUID;
 import static org.opensearch.knn.index.store.DirectIOTestUtils.SQ_VEC_NAME;
@@ -1585,6 +1589,337 @@ public class DirectIOVectorIndexInputTests extends KNNTestCase {
             assertEquals(reference.readLong(), input.readLong());
             drainPool();
             assertEquals(2, channels.poolReads());
+        }
+    }
+
+    // Runs the read pool's tasks on the thread that hands them over, so a batch's device reads come in a fixed order:
+    // the other held ranges first, each read whole, then the range of the read that started the batch. Closing puts
+    // the previous pool back.
+    private static AutoCloseable inlinePool() {
+        final ExecutorService previous = DirectIOPrefetchExecutor.executor();
+        DirectIOPrefetchExecutor.initialize(poolOf(OpenSearchExecutors.newDirectExecutorService()));
+        return () -> DirectIOPrefetchExecutor.initialize(poolOf(previous));
+    }
+
+    private static ThreadPool poolOf(final ExecutorService executor) {
+        final ThreadPool pool = mock(ThreadPool.class);
+        when(pool.executor(DIRECT_IO_READ_THREAD_POOL)).thenReturn(executor);
+        return pool;
+    }
+
+    // Reads each vector whole, in the order given, checks its bytes, and returns the device reads that made.
+    private List<Read> readVectors(final IndexInput input, final IndexInput reference, final long base, final int stride, final int... ords)
+        throws IOException {
+        final int before = channels.last().reads().size();
+        final byte[] read = new byte[stride];
+        final byte[] expected = new byte[stride];
+        for (final int ord : ords) {
+            final long position = base + (long) ord * stride;
+            input.seek(position);
+            input.readBytes(read, 0, stride);
+            reference.seek(position);
+            reference.readBytes(expected, 0, stride);
+            assertArrayEquals("the vector at ordinal " + ord, expected, read);
+        }
+        final List<Read> reads = channels.last().reads();
+        return reads.subList(before, reads.size());
+    }
+
+    private static DirectIOVectorIndexInput vectors(final IndexInput input) {
+        return (DirectIOVectorIndexInput) input;
+    }
+
+    public void testUnderOpsABatchCallHoldsTheRangesPlainHintsHoldReadForRead() throws Exception {
+        final int[] ords = { 300, 0, 1, 2, 41, 42, 43, 100, 200, 201 };
+        final int[] sorted = ords.clone();
+        Arrays.sort(sorted);
+        try (
+            Fixture fixture = new Fixture(1 << 20);
+            AutoCloseable pool = inlinePool();
+            MockedStatic<KNNFeatureFlags> flags = mockStatic(KNNFeatureFlags.class)
+        ) {
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            // The groups any other input gets, sent to one clone as plain hints.
+            final TrackingIndexInput tracking = new TrackingIndexInput(fixture.reference.clone());
+            PrefetchHelper.prefetch(tracking, 100, 3_072, ords.clone(), ords.length);
+            assertEquals(5, tracking.prefetchCalls.size());
+            final IndexInput hinted = fixture.file.clone();
+            for (final TrackingIndexInput.PrefetchCall call : tracking.prefetchCalls) {
+                hinted.prefetch(call.offset(), call.length());
+            }
+            final List<Read> fromHints = readVectors(hinted, fixture.reference, 100, 3_072, sorted);
+            assertEquals(5, fromHints.size());
+            final IndexInput called = fixture.file.clone();
+            assertTrue(vectors(called).prefetchVectors(100, 3_072, sorted, sorted.length));
+            assertEquals(fromHints, readVectors(called, fixture.reference, 100, 3_072, sorted));
+        }
+    }
+
+    public void testUnderBytesABatchSplitsBeforeAWholeBlockWithNoVectorAndNotWithinOneOrAdjacentBlocks() throws Exception {
+        DirectIOTestUtils.setReadProfile(clusterService, DirectIOReadProfile.BYTES);
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            // At 3,072 bytes a vector, ordinal 0 is in block 0, ordinals 3 and 4 in blocks 2 and 3, and ordinal 10 in
+            // blocks 7 and 8. Blocks 1 and 4 to 6 hold none of them, so each ends a range. The first read reads its own
+            // range as at least the 8 KiB buffer, as every first read does.
+            final int[] ords = { 0, 3, 4, 10 };
+            assertTrue(vectors(fixture.directIO).prefetchVectors(0, 3_072, ords, ords.length));
+            assertEquals(
+                List.of(new Read(8192, 8192, false), new Read(28_672, 8192, false), new Read(0, 8192, false)),
+                readVectors(fixture.directIO, fixture.reference, 0, 3_072, ords)
+            );
+            // At 1,024 bytes a vector, ordinals 400 and 402 are in block 100 and ordinal 405 in block 101, so they
+            // share a range. Ordinal 413 is in block 103, past block 102, which holds none of them.
+            final int[] small = { 400, 402, 405, 413 };
+            assertTrue(vectors(fixture.directIO).prefetchVectors(0, 1_024, small, small.length));
+            assertEquals(
+                List.of(new Read(421_888, 4096, false), new Read(409_600, 8192, false)),
+                readVectors(fixture.directIO, fixture.reference, 0, 1_024, small)
+            );
+        }
+    }
+
+    public void testUnderBytesAGroupEndingExactlyOnABlockBoundarySplitsBeforeTheNextEmptyBlock() throws Exception {
+        DirectIOTestUtils.setReadProfile(clusterService, DirectIOReadProfile.BYTES);
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            final DirectIOVectorIndexInput input = vectors(fixture.directIO);
+            // At 1,024 bytes a vector, ordinal 3 ends exactly at the end of block 0, and ordinal 4 starts block 1.
+            assertTrue(input.prefetchVectors(0, 1_024, new int[] { 3, 4 }, 2));
+            assertEquals(List.of(new Read(0, 8192, false)), readVectors(fixture.directIO, fixture.reference, 0, 1_024, 3, 4));
+            // Ordinal 403 ends exactly at the end of block 100, and ordinal 408 starts block 102, so block 101 ends the
+            // range. Taken at the group's end rather than its last byte, the last block would be 101, and block 102
+            // would look adjacent.
+            assertTrue(input.prefetchVectors(0, 1_024, new int[] { 403, 408 }, 2));
+            assertEquals(
+                List.of(new Read(417_792, 4096, false), new Read(409_600, 8192, false)),
+                readVectors(fixture.directIO, fixture.reference, 0, 1_024, 403, 408)
+            );
+        }
+    }
+
+    public void testUnderBytesASliceAtAnUnalignedOffsetTakesBlocksFromTheFileOffset() throws Exception {
+        DirectIOTestUtils.setReadProfile(clusterService, DirectIOReadProfile.BYTES);
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            final IndexInput slice = fixture.file.slice("vectors", 2_048, fixture.file.length() - 2_048);
+            final IndexInput reference = fixture.reference.slice("vectors", 2_048, fixture.reference.length() - 2_048);
+            assertTrue(slice instanceof DirectIOVectorIndexInput);
+            // At 1,024 bytes a vector from file offset 2,048, ordinal 0 is in block 0 and ordinal 6 in block 2, so they
+            // split. From the slice's own offsets, ordinal 6 would be in block 1 and join.
+            assertTrue(vectors(slice).prefetchVectors(0, 1_024, new int[] { 0, 6 }, 2));
+            assertEquals(List.of(new Read(8192, 4096, false), new Read(0, 8192, false)), readVectors(slice, reference, 0, 1_024, 0, 6));
+            // Ordinal 403 is in block 101 and ordinal 408 in block 102, so they share a range. From the slice's own
+            // offsets, ordinal 403 would be in block 100 and ordinal 408 in block 102, and they would split.
+            assertTrue(vectors(slice).prefetchVectors(0, 1_024, new int[] { 403, 408 }, 2));
+            assertEquals(List.of(new Read(413_696, 8192, false)), readVectors(slice, reference, 0, 1_024, 403, 408));
+        }
+    }
+
+    public void testTheHeldRangeLimitCapsABatchCallAsItCapsPlainHints() throws Exception {
+        try (
+            Fixture fixture = new Fixture(8 << 20);
+            AutoCloseable pool = inlinePool();
+            MockedStatic<KNNFeatureFlags> flags = mockStatic(KNNFeatureFlags.class)
+        ) {
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            // 32 pairs (64i, 64i + 41) at base 0. Each pair is one group of 129,024 bytes from a block boundary, held
+            // as 131,072, so the 2 MiB of held ranges hold 16 and turn down 16. The 32 vectors of the pairs turned
+            // down are read with one 8 KiB read each.
+            final int[] ords = new int[64];
+            for (int i = 0; i < 32; i++) {
+                ords[2 * i] = 64 * i;
+                ords[2 * i + 1] = 64 * i + 41;
+            }
+            final IndexInput called = fixture.file.clone();
+            assertTrue(vectors(called).prefetchVectors(0, 3_072, ords, ords.length));
+            final List<Read> fromBatch = readVectors(called, fixture.reference, 0, 3_072, ords);
+            assertEquals(48, fromBatch.size());
+            assertEquals(2_359_296L, fromBatch.stream().mapToLong(Read::length).sum());
+            final TrackingIndexInput tracking = new TrackingIndexInput(fixture.reference.clone());
+            PrefetchHelper.prefetch(tracking, 0, 3_072, ords.clone(), ords.length);
+            assertEquals(32, tracking.prefetchCalls.size());
+            final IndexInput hinted = fixture.file.clone();
+            for (final TrackingIndexInput.PrefetchCall call : tracking.prefetchCalls) {
+                hinted.prefetch(call.offset(), call.length());
+            }
+            assertEquals(fromBatch, readVectors(hinted, fixture.reference, 0, 3_072, ords));
+        }
+    }
+
+    public void testABatchCallDropsTheLastBatchAndAPlainHintAfterItsFirstReadStartsANewOne() throws Exception {
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            final DirectIOVectorIndexInput input = vectors(fixture.directIO);
+            // The call drops the plain hint before it, so only its own range, ordinals 100 to 103 in blocks 75 to 77,
+            // is read.
+            input.prefetch(200 * 3_072, 3 * 3_072);
+            assertTrue(input.prefetchVectors(0, 3_072, new int[] { 100, 101, 102, 103 }, 4));
+            assertEquals(List.of(new Read(307_200, 12_288, false)), readVectors(input, fixture.reference, 0, 3_072, 100, 101, 102, 103));
+            // After the read, a plain hint is held again, and its range is read whole.
+            input.prefetch(300 * 3_072, 4 * 3_072);
+            assertEquals(List.of(new Read(921_600, 12_288, false)), readVectors(input, fixture.reference, 0, 3_072, 300, 301, 302, 303));
+            // A read of ordinal 250, outside every held range, drops the batch, so ordinal 101 is then read through
+            // the 8 KiB buffer and not as its held range.
+            assertTrue(input.prefetchVectors(0, 3_072, new int[] { 100, 101, 102, 103, 200 }, 5));
+            assertEquals(
+                List.of(new Read(765_952, 8192, false), new Read(307_200, 8192, false)),
+                readVectors(input, fixture.reference, 0, 3_072, 250, 101)
+            );
+        }
+    }
+
+    public void testPlainHintsBetweenABatchCallAndItsFirstReadAddNoRangeAndASecondCallReplacesTheFirst() throws Exception {
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            final DirectIOVectorIndexInput input = vectors(fixture.directIO);
+            // Ordinals 10 to 14 are one range of 20 KiB from block 7. One plain hint per vector after the call, as
+            // Lucene's KnnVectorValues.prefetch sends them, adds no range, so the blocks are read once.
+            final int[] ords = { 10, 11, 12, 13, 14 };
+            assertTrue(input.prefetchVectors(0, 3_072, ords, ords.length));
+            for (final int ord : ords) {
+                input.prefetch((long) ord * 3_072, 3_072);
+            }
+            assertEquals(List.of(new Read(28_672, 20_480, false)), readVectors(input, fixture.reference, 0, 3_072, ords));
+            // Only the second call's range is read, and ordinal 100 is then read through the 8 KiB buffer.
+            assertTrue(input.prefetchVectors(0, 3_072, new int[] { 100, 101, 102, 103 }, 4));
+            assertTrue(input.prefetchVectors(0, 3_072, new int[] { 20, 21 }, 2));
+            assertEquals(
+                List.of(new Read(61_440, 8192, false), new Read(307_200, 8192, false)),
+                readVectors(input, fixture.reference, 0, 3_072, 20, 21, 100)
+            );
+        }
+    }
+
+    public void testABatchPastTheInputsEndThrowsAndTheBatchHeldBeforeItIsReadWhole() throws Exception {
+        try (Fixture fixture = new Fixture(1 << 20); AutoCloseable pool = inlinePool()) {
+            assumeTrue("the ranges are worked out for 4 KiB blocks", fixture.blockSize() == 4096);
+            final DirectIOVectorIndexInput input = vectors(fixture.directIO);
+            final int[] ords = { 10, 11, 12, 13, 14 };
+            assertTrue(input.prefetchVectors(0, 3_072, ords, ords.length));
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetchVectors(0, 3_072, new int[] { 10, 1_000_000 }, 2));
+            // From this base, the vector at ordinal 100 ends one byte past the input's end.
+            final long base = fixture.directIO.length() + 1 - 101 * 3_072;
+            expectThrows(IndexOutOfBoundsException.class, () -> input.prefetchVectors(base, 3_072, new int[] { 10, 100 }, 2));
+            assertEquals(List.of(new Read(28_672, 20_480, false)), readVectors(fixture.directIO, fixture.reference, 0, 3_072, ords));
+        }
+    }
+
+    public void testAFailedFileDeclinesTheBatchHoldsNothingAndItsGroupsReachTheOriginalInput() throws Exception {
+        failureExpected = true;
+        try (
+            Directory bottom = DirectIOTestUtils.fsDirectory(shardPath);
+            MockedStatic<KNNFeatureFlags> flags = mockStatic(KNNFeatureFlags.class)
+        ) {
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            DirectIOTestUtils.writeCodecFile(bottom, VEC_NAME, 1 << 20);
+            final PrefetchRecordingDirectory recording = new PrefetchRecordingDirectory(bottom);
+            final KNNDirectIODirectory directory = DirectIOTestUtils.directory(recording, on::get, channels);
+            try (
+                IndexInput file = directory.openInput(VEC_NAME, IOContext.DEFAULT);
+                IndexInput reference = bottom.openInput(VEC_NAME, IOContext.DEFAULT)
+            ) {
+                final DirectIOVectorIndexInput directIO = (DirectIOVectorIndexInput) file.clone();
+                assertTrue(directIO.prefetchVectors(100, 3_072, new int[] { 200, 201 }, 2));
+                channels.behave(Behaviour.THROW);
+                assertReadsAsReference(directIO, reference, 0);
+                final int reads = channels.reads();
+                final int prefetches = recording.recorder().prefetches();
+                assertFalse(directIO.prefetchVectors(100, 3_072, new int[] { 0, 1, 100 }, 3));
+                assertEquals(prefetches, recording.recorder().prefetches());
+                PrefetchHelper.prefetch(directIO, 100, 3_072, new int[] { 100, 0, 1 }, 3);
+                // Ordinals 0 and 1 make one group and 100 another, and each reaches the original input.
+                assertEquals(prefetches + 2, recording.recorder().prefetches());
+                assertEquals(100 + 100 * 3_072, recording.recorder().lastOffset());
+                assertEquals(3_072, recording.recorder().lastLength());
+                assertReadsAsReference(directIO, reference, 100 + 100 * 3_072);
+                assertEquals(reads, channels.reads());
+            }
+        }
+    }
+
+    public void testTheProfileComesFromTheNodeSettingsAtOpenAndDefaultsToOps() throws Exception {
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath)) {
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, FILE_PAYLOAD_BYTES);
+            final Path path = shardPath.resolve(VEC_NAME);
+            try (
+                IndexInput original = in.openInput(VEC_NAME, IOContext.DEFAULT);
+                DirectIOFile unset = DirectIOFile.open(path, original.length(), original, channels)
+            ) {
+                assertEquals(DirectIOReadProfile.OPS, unset.readProfile());
+                DirectIOTestUtils.setReadProfile(clusterService, DirectIOReadProfile.BYTES);
+                try (DirectIOFile bytes = DirectIOFile.open(path, original.length(), original, channels)) {
+                    assertEquals(DirectIOReadProfile.BYTES, bytes.readProfile());
+                    // A file keeps the profile it opened with, and the next file opened reads the node's.
+                    DirectIOTestUtils.setReadProfile(clusterService, DirectIOReadProfile.OPS);
+                    try (DirectIOFile ops = DirectIOFile.open(path, original.length(), original, channels)) {
+                        assertEquals(DirectIOReadProfile.BYTES, bytes.readProfile());
+                        assertEquals(DirectIOReadProfile.OPS, ops.readProfile());
+                    }
+                }
+            }
+        }
+    }
+
+    public void testAGappedBatchThroughPrefetchHelperReadsFewerBytesInMoreReadsUnderBytesAndAsNIOFS() throws Exception {
+        // Groups of nearby vectors with gaps of whole blocks inside 128 KiB.
+        final int[] ords = { 260, 0, 5, 6, 20, 21, 22, 40, 70, 71, 100, 140, 141, 200, 261, 300 };
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath); AutoCloseable pool = inlinePool()) {
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, 1 << 20);
+            assumeTrue("the ranges are worked out for 4 KiB blocks", blockSize() == 4096);
+            final List<Read> underOps = replayBatch(in, DirectIOReadProfile.OPS, ords, true);
+            final List<Read> underBytes = replayBatch(in, DirectIOReadProfile.BYTES, ords, true);
+            assertTrue(underOps + " then " + underBytes, underBytes.size() > underOps.size());
+            assertTrue(
+                underOps + " then " + underBytes,
+                underBytes.stream().mapToLong(Read::length).sum() < underOps.stream().mapToLong(Read::length).sum()
+            );
+        }
+    }
+
+    public void testAGaplessBatchReadsTheSameUnderBothProfiles() throws Exception {
+        final int[] ords = new int[48];
+        for (int i = 0; i < ords.length; i++) {
+            ords[i] = 50 + i;
+        }
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath); AutoCloseable pool = inlinePool()) {
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, 1 << 20);
+            final List<Read> underOps = replayBatch(in, DirectIOReadProfile.OPS, ords, false);
+            assertEquals("48 vectors are two groups of at most 128 KiB", 2, underOps.size());
+            assertEquals(underOps, replayBatch(in, DirectIOReadProfile.BYTES, ords, false));
+        }
+    }
+
+    // Opens the file under a read profile, offers a batch to a slice at offset 128, where a flat vector reader's data
+    // could start, reads the batch's vectors against NIOFSDirectory's, and returns the device reads that made. The
+    // batch goes through PrefetchHelper, or straight to the input.
+    private List<Read> replayBatch(
+        final Directory in,
+        final DirectIOReadProfile profile,
+        final int[] ords,
+        final boolean throughPrefetchHelper
+    ) throws Exception {
+        DirectIOTestUtils.setReadProfile(clusterService, profile);
+        final KNNDirectIODirectory directory = DirectIOTestUtils.directory(in, on::get, channels);
+        try (
+            MockedStatic<KNNFeatureFlags> flags = mockStatic(KNNFeatureFlags.class);
+            IndexInput file = directory.openInput(VEC_NAME, IOContext.DEFAULT);
+            Directory nio = new NIOFSDirectory(shardPath);
+            IndexInput reference = nio.openInput(VEC_NAME, IOContext.DEFAULT)
+        ) {
+            flags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            final IndexInput slice = file.slice("vectors", 128, file.length() - 128);
+            assertTrue(slice instanceof DirectIOVectorIndexInput);
+            final IndexInput referenceSlice = reference.slice("vectors", 128, reference.length() - 128);
+            final int[] sorted = ords.clone();
+            Arrays.sort(sorted);
+            if (throughPrefetchHelper) {
+                PrefetchHelper.prefetch(slice, 0, 3_072, ords.clone(), ords.length);
+            } else {
+                assertTrue(vectors(slice).prefetchVectors(0, 3_072, sorted.clone(), sorted.length));
+            }
+            return readVectors(slice, referenceSlice, 0, 3_072, sorted);
         }
     }
 }

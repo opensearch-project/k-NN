@@ -9,15 +9,35 @@ import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
+import org.apache.lucene.store.MMapDirectory;
 import org.mockito.MockedStatic;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
+import org.opensearch.knn.index.KNNSettings;
+import org.opensearch.knn.index.store.DirectIOReadProfile;
+import org.opensearch.knn.index.store.DirectIOTestUtils;
+import org.opensearch.knn.index.store.VectorPrefetchable;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 public class PrefetchHelperTests extends KNNTestCase {
+
+    // Ordinals 0 to 41 at 3,072 bytes span 129,024 bytes from base 128, and 42 would make 132,096, past the 128 KiB
+    // rule.
+    private static final List<TrackingIndexInput.PrefetchCall> GROUPS_OF_0_1_41_42_100 = List.of(
+        new TrackingIndexInput.PrefetchCall(128L, 42 * 3072L),
+        new TrackingIndexInput.PrefetchCall(128L + 42 * 3072L, 3072L),
+        new TrackingIndexInput.PrefetchCall(128L + 100 * 3072L, 3072L)
+    );
 
     public void testPrefetch_whenNullOrds_thenNoOp() throws IOException {
         TrackingIndexInput trackingInput = createTrackingInput(1024);
@@ -265,6 +285,89 @@ public class PrefetchHelperTests extends KNNTestCase {
             assertEquals(vectorSize, trackingInput.prefetchCalls.get(0).length());
             assertEquals(127 * vectorSize, trackingInput.prefetchCalls.get(1).offset());
             assertEquals(vectorSize, trackingInput.prefetchCalls.get(1).length());
+        }
+    }
+
+    public void testPrefetch_whenInputTakesTheBatch_thenOneBatchCallAndNoPrefetch() throws IOException {
+        try (MockedStatic<KNNFeatureFlags> mockedFlags = mockStatic(KNNFeatureFlags.class)) {
+            mockedFlags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            BatchTrackingIndexInput input = createBatchTrackingInput(400 * 1024, true);
+            // The last ordinal is past numOrds, so it is neither sorted nor sent.
+            int[] ords = { 100, 0, 42, 1, 41, 7 };
+            PrefetchHelper.prefetch(input, 128L, 3072L, ords, 5);
+            // A single ordinal, or prefetch turned off, sends no batch call.
+            PrefetchHelper.prefetch(input, 128L, 3072L, new int[] { 5 }, 1);
+            mockedFlags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(false);
+            PrefetchHelper.prefetch(input, 128L, 3072L, ords, 5);
+            assertEquals(List.of(new BatchTrackingIndexInput.BatchCall(128L, 3072L, List.of(0, 1, 41, 42, 100), 5)), input.batchCalls);
+            assertTrue(input.prefetchCalls.isEmpty());
+            assertEquals(7, ords[5]);
+        }
+    }
+
+    public void testPrefetch_whenInputDeclinesTheBatch_thenSameGroupsAsAnyOtherInput() throws IOException {
+        try (MockedStatic<KNNFeatureFlags> mockedFlags = mockStatic(KNNFeatureFlags.class)) {
+            mockedFlags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            BatchTrackingIndexInput declining = createBatchTrackingInput(400 * 1024, false);
+            TrackingIndexInput other = createTrackingInput(400 * 1024);
+            PrefetchHelper.prefetch(declining, 128L, 3072L, new int[] { 100, 0, 42, 1, 41 }, 5);
+            PrefetchHelper.prefetch(other, 128L, 3072L, new int[] { 100, 0, 42, 1, 41 }, 5);
+            assertEquals(List.of(new BatchTrackingIndexInput.BatchCall(128L, 3072L, List.of(0, 1, 41, 42, 100), 5)), declining.batchCalls);
+            assertEquals(GROUPS_OF_0_1_41_42_100, other.prefetchCalls);
+            assertEquals(other.prefetchCalls, declining.prefetchCalls);
+        }
+    }
+
+    public void testPrefetch_whenInputIsNotVectorPrefetchable_thenSameGroupsUnderEitherReadProfile() throws IOException {
+        try (
+            MockedStatic<KNNFeatureFlags> mockedFlags = mockStatic(KNNFeatureFlags.class);
+            MMapDirectory dir = new MMapDirectory(createTempDir())
+        ) {
+            mockedFlags.when(KNNFeatureFlags::isPrefetchEnabled).thenReturn(true);
+            int fileSize = 400 * 1024;
+            try (IndexOutput out = dir.createOutput("test", IOContext.DEFAULT)) {
+                out.writeBytes(new byte[fileSize], fileSize);
+            }
+            for (DirectIOReadProfile profile : DirectIOReadProfile.values()) {
+                DirectIOTestUtils.setReadProfile(clusterService, profile);
+                assertEquals(profile, KNNSettings.getDirectIORescoreReadProfile());
+                try (IndexInput mmap = dir.openInput("test", IOContext.DEFAULT)) {
+                    TrackingIndexInput tracking = new TrackingIndexInput(mmap.clone());
+                    PrefetchHelper.prefetch(tracking, 128L, 3072L, new int[] { 100, 0, 42, 1, 41 }, 5);
+                    assertEquals(GROUPS_OF_0_1_41_42_100, tracking.prefetchCalls);
+                    // A spy keeps the class of Lucene's own mmap slice, which is what PrefetchHelper dispatches on.
+                    IndexInput slice = spy(mmap.slice("vectors", 128L, fileSize - 128L));
+                    PrefetchHelper.prefetch(slice, 0L, 3072L, new int[] { 100, 0, 42, 1, 41 }, 5);
+                    verify(slice).prefetch(0L, 42 * 3072L);
+                    verify(slice).prefetch(42 * 3072L, 3072L);
+                    verify(slice).prefetch(100 * 3072L, 3072L);
+                    verify(slice, times(3)).prefetch(anyLong(), anyLong());
+                }
+            }
+        }
+    }
+
+    private BatchTrackingIndexInput createBatchTrackingInput(int sizeInBytes, boolean takesTheBatch) throws IOException {
+        return new BatchTrackingIndexInput(createTrackingInput(sizeInBytes), takesTheBatch);
+    }
+
+    // Tracks batch calls as well as prefetch calls, and takes or declines every batch.
+    private static class BatchTrackingIndexInput extends TrackingIndexInput implements VectorPrefetchable {
+        private final boolean takesTheBatch;
+        private final List<BatchCall> batchCalls = new ArrayList<>();
+
+        BatchTrackingIndexInput(IndexInput delegate, boolean takesTheBatch) {
+            super(delegate);
+            this.takesTheBatch = takesTheBatch;
+        }
+
+        @Override
+        public boolean prefetchVectors(long baseOffset, long vectorByteLength, int[] sortedOrds, int numOrds) {
+            batchCalls.add(new BatchCall(baseOffset, vectorByteLength, Arrays.stream(sortedOrds, 0, numOrds).boxed().toList(), numOrds));
+            return takesTheBatch;
+        }
+
+        record BatchCall(long baseOffset, long vectorByteLength, List<Integer> sortedOrds, int numOrds) {
         }
     }
 
