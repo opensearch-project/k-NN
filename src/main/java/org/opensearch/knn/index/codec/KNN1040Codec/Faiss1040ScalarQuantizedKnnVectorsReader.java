@@ -7,6 +7,7 @@ package org.opensearch.knn.index.codec.KNN1040Codec;
 
 import com.google.common.annotations.VisibleForTesting;
 import lombok.extern.log4j.Log4j2;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FieldInfo;
@@ -14,6 +15,7 @@ import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.KnnCollector;
+import org.apache.lucene.store.DataAccessHint;
 import org.opensearch.knn.index.codec.KNN990Codec.NativeEngines990KnnVectorsReader;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -42,6 +44,24 @@ import java.io.IOException;
 public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEnginesKnnVectorsReader {
     Faiss1040ScalarQuantizedKnnVectorsReader(SegmentReadState state, FlatVectorsReader flatVectorsReader) {
         super(state, flatVectorsReader);
+    }
+
+    private Faiss1040ScalarQuantizedKnnVectorsReader(
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader,
+        final FlatVectorsReader flatVectorsReader
+    ) {
+        super(reader, flatVectorsReader);
+    }
+
+    @Override
+    public KnnVectorsReader getMergeInstance() throws IOException {
+        if (flatVectorsReader == null) {
+            return this;
+        }
+        final FlatVectorsReader mergeFlatVectorsReader = flatVectorsReader.getMergeInstance();
+        return mergeFlatVectorsReader == flatVectorsReader
+            ? this
+            : new Faiss1040ScalarQuantizedKnnVectorsReader(this, mergeFlatVectorsReader);
     }
 
     @VisibleForTesting
@@ -101,7 +121,8 @@ public class Faiss1040ScalarQuantizedKnnVectorsReader extends AbstractNativeEngi
     @Override
     public void warmUp(final String fieldName) throws IOException {
         final ScalarQuantizedFloatVectorValues vectorValues = (ScalarQuantizedFloatVectorValues) flatVectorsReader.getFloatVectorValues(
-            fieldName
+            fieldName,
+            DataAccessHint.SEQUENTIAL
         );
         // This would mean that vectors are not present for this segment hence we should not proceed in warmup setup.
         if (vectorValues == null || vectorValues.size() == 0) {

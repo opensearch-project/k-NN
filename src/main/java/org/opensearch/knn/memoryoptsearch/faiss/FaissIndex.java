@@ -10,6 +10,7 @@ import lombok.Setter;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.VectorEncoding;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.knn.index.KNNVectorSimilarityFunction;
 import org.opensearch.knn.index.SpaceType;
@@ -113,6 +114,14 @@ public abstract class FaissIndex {
      * @throws IOException
      */
     public abstract FloatVectorValues getFloatValues(IndexInput indexInput) throws IOException;
+
+    /**
+     * Returns an accessor for float vectors with the given {@link DataAccessHint} (e.g.
+     * {@link DataAccessHint#SEQUENTIAL} for warmup scans).
+     */
+    public FloatVectorValues getFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        return getFloatValues(indexInput);
+    }
 
     /**
      * This method returns an accessor for random byte vectors.

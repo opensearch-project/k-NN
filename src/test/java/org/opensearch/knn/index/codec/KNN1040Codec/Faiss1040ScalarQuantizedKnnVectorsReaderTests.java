@@ -14,12 +14,14 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
@@ -43,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -176,6 +179,40 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     }
 
     @SneakyThrows
+    public void testGetMergeInstance_whenFlatReaderReturnsNewInstance_thenDelegatesToMergeFlatReader() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        final FlatVectorsReader mergeFvr = mock(FlatVectorsReader.class);
+        final FloatVectorValues expectedValues = mock(FloatVectorValues.class);
+        when(fvr.getMergeInstance()).thenReturn(mergeFvr);
+        when(mergeFvr.getFloatVectorValues("f")).thenReturn(expectedValues);
+
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr);
+        final KnnVectorsReader mergeInstance = reader.getMergeInstance();
+
+        assertNotSame(reader, mergeInstance);
+        assertTrue(mergeInstance instanceof Faiss1040ScalarQuantizedKnnVectorsReader);
+        assertSame(expectedValues, mergeInstance.getFloatVectorValues("f"));
+        mergeInstance.checkIntegrity();
+        mergeInstance.finishMerge();
+        mergeInstance.close();
+
+        verify(mergeFvr).checkIntegrity();
+        verify(mergeFvr).finishMerge();
+        verify(mergeFvr, never()).close();
+        verify(fvr, never()).close();
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenFlatReaderReturnsSelf_thenReturnsSameInstance() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        when(fvr.getMergeInstance()).thenReturn(fvr);
+
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr);
+        assertSame(reader, reader.getMergeInstance());
+        verify(fvr).getMergeInstance();
+    }
+
+    @SneakyThrows
     public void testVectorSearcherHolder_initiallyNotSet() {
         final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
             new FieldInfos(new FieldInfo[0]),
@@ -204,7 +241,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         when(mockVectorValues.size()).thenReturn(3);
         when(mockVectorValues.getFloatVectorValues()).thenReturn(mockFloatDelegate);
         when(mockVectorValues.getQuantizedVectorValues()).thenReturn(mockQuantizedDelegate);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(mockVectorValues);
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);
@@ -254,7 +291,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     public void testWarmUp_whenVectorValuesIsNull_thenReturnsEarly() {
         final FieldInfo fi = createFieldInfo("field1", KNNEngine.FAISS, 0);
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(null);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(null);
 
         final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
             new FieldInfos(new FieldInfo[] { fi }),
@@ -264,7 +301,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
 
         // Should not throw — returns early
         reader.warmUp("field1");
-        verify(fvr).getFloatVectorValues("field1");
+        verify(fvr).getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL);
     }
 
     @SneakyThrows
@@ -273,7 +310,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
         final ScalarQuantizedFloatVectorValues mockVectorValues = mock(ScalarQuantizedFloatVectorValues.class);
         when(mockVectorValues.size()).thenReturn(0);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        when(fvr.getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL)).thenReturn(mockVectorValues);
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);

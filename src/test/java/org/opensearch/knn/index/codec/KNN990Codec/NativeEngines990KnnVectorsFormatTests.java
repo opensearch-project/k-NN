@@ -15,17 +15,21 @@ import lombok.SneakyThrows;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.CodecUtil;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
 import org.apache.lucene.document.FieldType;
 import org.apache.lucene.document.KnnByteVectorField;
 import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.index.ByteVectorValues;
+import org.apache.lucene.index.CodecReader;
+import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.IndexOptions;
 import org.apache.lucene.index.IndexReader;
+import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.KnnVectorValues;
 import org.apache.lucene.index.LeafReader;
@@ -38,10 +42,13 @@ import org.apache.lucene.index.SerialMergeScheduler;
 import org.apache.lucene.index.VectorEncoding;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Sort;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FilterDirectory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.IndexOutput;
+import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.tests.index.RandomIndexWriter;
 import org.apache.lucene.tests.store.BaseDirectoryWrapper;
 import org.apache.lucene.util.InfoStream;
@@ -69,6 +76,8 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -140,7 +149,7 @@ public class NativeEngines990KnnVectorsFormatTests extends KNNTestCase {
             directory,
             mockedSegmentInfo,
             fieldInfos,
-            Mockito.mock(IOContext.class),
+            IOContext.DEFAULT,
             segmentSuffix
         );
 
@@ -336,6 +345,80 @@ public class NativeEngines990KnnVectorsFormatTests extends KNNTestCase {
             new NativeEngines990KnnVectorsFormat(100, new NativeIndexBuildStrategyFactory()).toString()
                 .contains("KNN1040HalfFloatFlatVectorsFormat")
         );
+    }
+
+    @SneakyThrows
+    public void testFieldsReader_thenVectorsAdvisedRandomForSearchAndSequentialForMerge() {
+        assertReadAdviceForSearchAndMerge(new NativeEngines990KnnVectorsFormat(Integer.MAX_VALUE), VectorDataType.FLOAT);
+    }
+
+    @SneakyThrows
+    public void testFieldsReader_whenHalfFloat_thenVectorsAdvisedRandomForSearchAndSequentialForMerge() {
+        assertReadAdviceForSearchAndMerge(
+            new NativeEngines990HalfFloatKnnVectorsFormat(Integer.MAX_VALUE, new NativeIndexBuildStrategyFactory()),
+            VectorDataType.HALF_FLOAT
+        );
+    }
+
+    private void assertReadAdviceForSearchAndMerge(final NativeEngines990KnnVectorsFormat format, final VectorDataType vectorDataType)
+        throws Exception {
+        try (MMapDirectory mmapDir = new MMapDirectory(createTempDir())) {
+            mmapDir.setReadAdvice(MMapDirectory.ADVISE_BY_CONTEXT);
+            final int dim = 128;
+            final int numDocs = 128; // >= 32 KiB (fp16) / 64 KiB (fp32), exceeds both 4 KiB and 16 KiB OS page sizes
+            try (
+                IndexWriter writer = new IndexWriter(
+                    mmapDir,
+                    newIndexWriterConfig().setCodec(new UnitTestCodec(() -> format))
+                        .setUseCompoundFile(false)
+                        .setMergePolicy(NoMergePolicy.INSTANCE)
+                )
+            ) {
+                final FieldType fieldType = createVectorField(dim, VectorEncoding.FLOAT32, vectorDataType);
+                fieldType.freeze();
+                for (int i = 0; i < numDocs; i++) {
+                    final float[] vec = new float[dim];
+                    Arrays.fill(vec, i + 0.5f);
+                    final Document doc = new Document();
+                    doc.add(new KnnFloatVectorField(FLOAT_VECTOR_FIELD, vec, fieldType));
+                    writer.addDocument(doc);
+                }
+                writer.commit();
+            }
+
+            final Set<String> randomOpens = ConcurrentHashMap.newKeySet();
+            final Set<String> sequentialMergeOpens = ConcurrentHashMap.newKeySet();
+            final Directory trackingDir = new FilterDirectory(mmapDir) {
+                @Override
+                public IndexInput openInput(final String name, final IOContext context) throws IOException {
+                    if (context.context() == IOContext.Context.MERGE && context.hints().contains(DataAccessHint.SEQUENTIAL)) {
+                        sequentialMergeOpens.add(name);
+                    } else if (context.hints().contains(DataAccessHint.RANDOM)) {
+                        randomOpens.add(name);
+                    }
+                    return super.openInput(name, context);
+                }
+            };
+
+            try (DirectoryReader reader = DirectoryReader.open(trackingDir)) {
+                assertTrue(randomOpens.toString(), randomOpens.stream().anyMatch(name -> name.endsWith(FLAT_VECTOR_FILE_EXT)));
+                assertTrue("Search open should not open sequential merge inputs", sequentialMergeOpens.isEmpty());
+
+                final CodecReader leaf = (CodecReader) reader.leaves().get(0).reader();
+                final KnnVectorsReader searchReader = leaf.getVectorReader();
+                final KnnVectorsReader mergeReader = searchReader.getMergeInstance();
+                if (MMapDirectory.supportsMadvise()) {
+                    assertTrue(
+                        "Merge instance must reopen .vec with MERGE+SEQUENTIAL: " + sequentialMergeOpens,
+                        sequentialMergeOpens.stream().anyMatch(name -> name.endsWith(FLAT_VECTOR_FILE_EXT))
+                    );
+                }
+                mergeReader.checkIntegrity();
+                assertEquals(numDocs, mergeReader.getFloatVectorValues(FLOAT_VECTOR_FIELD).size());
+                mergeReader.finishMerge();
+                assertEquals(numDocs, searchReader.getFloatVectorValues(FLOAT_VECTOR_FIELD).size());
+            }
+        }
     }
 
     private List<String> getFilesFromSegment(Directory dir, String fileFormat) throws IOException {

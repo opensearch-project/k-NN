@@ -10,6 +10,7 @@ import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsScorer;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
 import org.apache.lucene.util.quantization.QuantizedByteVectorValues;
 import org.mockito.MockedStatic;
@@ -18,6 +19,7 @@ import org.opensearch.knn.KNNTestCase;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -147,5 +149,58 @@ public class Faiss1040ScalarQuantizedFlatVectorsReaderTests extends KNNTestCase 
         Faiss1040ScalarQuantizedFlatVectorsReader reader = new Faiss1040ScalarQuantizedFlatVectorsReader(delegate);
         assertEquals(12345L, reader.ramBytesUsed());
         verify(delegate).ramBytesUsed();
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenDelegateReturnsNewInstance_thenWrapsMergeDelegate() {
+        FlatVectorsReader delegate = mock(FlatVectorsReader.class);
+        FlatVectorsReader mergeDelegate = mock(FlatVectorsReader.class);
+        when(delegate.getMergeInstance()).thenReturn(mergeDelegate);
+
+        Faiss1040ScalarQuantizedFlatVectorsReader reader = new Faiss1040ScalarQuantizedFlatVectorsReader(delegate);
+        FlatVectorsReader mergeInstance = reader.getMergeInstance();
+
+        assertNotSame(reader, mergeInstance);
+        assertTrue(mergeInstance instanceof Faiss1040ScalarQuantizedFlatVectorsReader);
+        mergeInstance.checkIntegrity();
+        mergeInstance.finishMerge();
+        mergeInstance.close();
+
+        verify(mergeDelegate).checkIntegrity();
+        verify(mergeDelegate).finishMerge();
+        verify(mergeDelegate, never()).close();
+        verify(delegate, never()).close();
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenDelegateReturnsSelf_thenReturnsSameInstance() {
+        FlatVectorsReader delegate = mock(FlatVectorsReader.class);
+        when(delegate.getMergeInstance()).thenReturn(delegate);
+
+        Faiss1040ScalarQuantizedFlatVectorsReader reader = new Faiss1040ScalarQuantizedFlatVectorsReader(delegate);
+        assertSame(reader, reader.getMergeInstance());
+        verify(delegate).getMergeInstance();
+    }
+
+    @SneakyThrows
+    public void testGetFloatVectorValuesWithAccessHint_thenDelegatesAndWraps() {
+        FlatVectorsReader delegate = mock(FlatVectorsReader.class);
+        FloatVectorValues mockFvv = mock(FloatVectorValues.class);
+        QuantizedByteVectorValues mockQbvv = mock(QuantizedByteVectorValues.class);
+        when(delegate.getFloatVectorValues("field", DataAccessHint.SEQUENTIAL)).thenReturn(mockFvv);
+        when(mockFvv.size()).thenReturn(1);
+
+        try (MockedStatic<KNN1040ScalarQuantizedUtils> mockedUtils = mockStatic(KNN1040ScalarQuantizedUtils.class)) {
+            mockedUtils.when(() -> KNN1040ScalarQuantizedUtils.extractQuantizedByteVectorValues(mockFvv)).thenReturn(mockQbvv);
+
+            Faiss1040ScalarQuantizedFlatVectorsReader reader = new Faiss1040ScalarQuantizedFlatVectorsReader(delegate);
+            FloatVectorValues result = reader.getFloatVectorValues("field", DataAccessHint.SEQUENTIAL);
+
+            assertTrue(result instanceof ScalarQuantizedFloatVectorValues);
+            ScalarQuantizedFloatVectorValues wrapper = (ScalarQuantizedFloatVectorValues) result;
+            assertSame(mockFvv, wrapper.getFloatVectorValues());
+            assertSame(mockQbvv, wrapper.getQuantizedVectorValues());
+            verify(delegate).getFloatVectorValues("field", DataAccessHint.SEQUENTIAL);
+        }
     }
 }

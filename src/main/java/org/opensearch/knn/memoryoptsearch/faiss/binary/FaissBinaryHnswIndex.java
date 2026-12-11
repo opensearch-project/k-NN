@@ -10,6 +10,7 @@ import lombok.Setter;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.VectorEncoding;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.knn.memoryoptsearch.faiss.FaissEmptyIndex;
 import org.opensearch.knn.memoryoptsearch.faiss.FaissHNSW;
@@ -70,6 +71,11 @@ public class FaissBinaryHnswIndex extends FaissBinaryIndex implements FaissHNSWP
     @Override
     public FloatVectorValues getFloatValues(IndexInput indexInput) throws IOException {
         return storage.getFloatValues(indexInput);
+    }
+
+    @Override
+    public FloatVectorValues getFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        return storage.getFloatValues(indexInput, access);
     }
 
     @Override

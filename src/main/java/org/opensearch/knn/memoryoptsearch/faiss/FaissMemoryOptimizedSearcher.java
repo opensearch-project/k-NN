@@ -19,11 +19,17 @@ import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.KnnCollector;
 import org.apache.lucene.search.knn.KnnSearchStrategy;
+import org.apache.lucene.store.DataAccessHint;
+import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FileDataHint;
+import org.apache.lucene.store.FileTypeHint;
+import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.util.Bits;
 import org.apache.lucene.util.hnsw.HnswGraphSearcher;
 import org.apache.lucene.util.hnsw.OrdinalTranslatedKnnCollector;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
+import org.opensearch.common.Nullable;
 import org.opensearch.knn.common.FieldInfoExtractor;
 import org.opensearch.knn.common.RobustUniqueRandomIterator;
 import org.opensearch.knn.index.KNNVectorSimilarityFunction;
@@ -32,7 +38,9 @@ import org.opensearch.knn.index.util.WarmupUtil;
 import org.opensearch.knn.memoryoptsearch.VectorSearcher;
 import org.opensearch.knn.memoryoptsearch.faiss.cagra.FaissCagraHNSW;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 
 import static org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsReader.EXHAUSTIVE_BULK_SCORE_ORDS;
 import static org.opensearch.knn.common.KNNConstants.SPACE_TYPE;
@@ -48,6 +56,10 @@ public class FaissMemoryOptimizedSearcher implements VectorSearcher {
     private final FaissHNSW hnsw;
     private final VectorSimilarityFunction vectorSimilarityFunction;
     private boolean isAdc;
+    @Nullable
+    private final Directory directory;
+    @Nullable
+    private final String fileName;
 
     /**
      * Constructor that accepts a pre-loaded {@link FaissIndex}. The factory is responsible for
@@ -59,8 +71,21 @@ public class FaissMemoryOptimizedSearcher implements VectorSearcher {
         final FieldInfo fieldInfo,
         final FlatVectorsScorer flatVectorsScorer
     ) {
+        this(indexInput, faissIndex, fieldInfo, flatVectorsScorer, null, null);
+    }
+
+    FaissMemoryOptimizedSearcher(
+        final IndexInput indexInput,
+        final FaissIndex faissIndex,
+        final FieldInfo fieldInfo,
+        final FlatVectorsScorer flatVectorsScorer,
+        @Nullable final Directory directory,
+        @Nullable final String fileName
+    ) {
         this.indexInput = indexInput;
         this.faissIndex = faissIndex;
+        this.directory = directory;
+        this.fileName = fileName;
         // Faiss's on-disk format only stores METRIC_INNER_PRODUCT or METRIC_L2; there is no
         // cosine metric. Cosinesimil indices are written as IP on L2-normalized vectors, so
         // faissIndex.getVectorSimilarityFunction() reports MAXIMUM_INNER_PRODUCT for them.
@@ -191,14 +216,28 @@ public class FaissMemoryOptimizedSearcher implements VectorSearcher {
 
     @Override
     public void warmUp() throws IOException {
-        // Warm up graph
+        if (directory != null && fileName != null) {
+            final IOContext warmupContext = IOContext.READONCE.union(FileTypeHint.DATA, FileDataHint.KNN_VECTORS);
+            try (IndexInput sequentialInput = directory.openInput(fileName, warmupContext)) {
+                if (sequentialInput != null) {
+                    WarmupUtil.readAll(sequentialInput);
+                    warmUpFlatValues(sequentialInput);
+                    return;
+                }
+            } catch (@SuppressWarnings("unused") FileNotFoundException | NoSuchFileException e) {
+                // Fall back to the already-open handle.
+            }
+        }
         final IndexInput warmUpIndexInput = indexInput.clone();
         WarmupUtil.readAll(warmUpIndexInput);
+        warmUpFlatValues(warmUpIndexInput);
+    }
 
+    private void warmUpFlatValues(final IndexInput warmUpIndexInput) throws IOException {
         // Warm up flat vectors
         // This can warm up .veb, .vec or .faiss
         if (faissIndex.getVectorEncoding() == VectorEncoding.FLOAT32) {
-            WarmupUtil.readAll(faissIndex.getFloatValues(warmUpIndexInput));
+            WarmupUtil.readAll(faissIndex.getFloatValues(warmUpIndexInput, DataAccessHint.SEQUENTIAL));
         } else if (faissIndex.getVectorEncoding() == VectorEncoding.BYTE) {
             WarmupUtil.readAll(faissIndex.getByteValues(warmUpIndexInput));
         }

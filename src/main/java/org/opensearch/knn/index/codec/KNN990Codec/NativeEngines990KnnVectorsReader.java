@@ -13,6 +13,7 @@ package org.opensearch.knn.index.codec.KNN990Codec;
 
 import lombok.NonNull;
 import lombok.extern.log4j.Log4j2;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FieldInfo;
@@ -24,6 +25,7 @@ import org.apache.lucene.search.KnnCollector;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.TotalHits;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.util.Bits;
 import org.opensearch.common.UUIDs;
 import org.opensearch.knn.index.codec.nativeindex.AbstractNativeEnginesKnnVectorsReader;
@@ -59,6 +61,21 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
         super(state, flatVectorsReader);
         this.cacheKeys = getVectorCacheKeysFromSegmentReaderState(state);
         loadCacheKeyMap();
+    }
+
+    private NativeEngines990KnnVectorsReader(final NativeEngines990KnnVectorsReader reader, final FlatVectorsReader flatVectorsReader) {
+        super(reader, flatVectorsReader);
+        this.cacheKeys = reader.cacheKeys;
+        this.quantizationStateCacheKeyPerField = reader.quantizationStateCacheKeyPerField;
+    }
+
+    @Override
+    public KnnVectorsReader getMergeInstance() throws IOException {
+        if (flatVectorsReader == null) {
+            return this;
+        }
+        final FlatVectorsReader mergeFlatVectorsReader = flatVectorsReader.getMergeInstance();
+        return mergeFlatVectorsReader == flatVectorsReader ? this : new NativeEngines990KnnVectorsReader(this, mergeFlatVectorsReader);
     }
 
     /**
@@ -185,6 +202,9 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
      */
     @Override
     public void close() throws IOException {
+        if (isMergeInstance) {
+            return;
+        }
         // Clean up allocated vector indices resources from cache.
         final NativeMemoryCacheManager nativeMemoryCacheManager = NativeMemoryCacheManager.getInstance();
         cacheKeys.forEach(nativeMemoryCacheManager::invalidate);
@@ -299,9 +319,9 @@ public class NativeEngines990KnnVectorsReader extends AbstractNativeEnginesKnnVe
 
         final VectorSearcher memoryOptimizedSearcher = loadMemoryOptimizedSearcherIfRequired(fieldInfo);
         if (memoryOptimizedSearcher != null) {
-            // For quantized vectors, we should warm up .vec as well.
+            // For quantized vectors, we should warm up .vec sequentially as well.
             if (hasQuantizationConfig(fieldInfo)) {
-                WarmupUtil.readAll(flatVectorsReader.getFloatVectorValues(fieldName));
+                WarmupUtil.readAll(flatVectorsReader.getFloatVectorValues(fieldName, DataAccessHint.SEQUENTIAL));
             }
 
             // Warm up search parts

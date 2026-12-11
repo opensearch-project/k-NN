@@ -60,6 +60,17 @@ final class KNN1040ScalarQuantizedTestUtils {
         int bits,
         Random random
     ) throws Exception {
+        return writeQuantizedVectors(dir, segmentName, format, bits, NUM_VECTORS, random);
+    }
+
+    static SegmentReadState writeQuantizedVectors(
+        MMapDirectory dir,
+        String segmentName,
+        KNN1040ScalarQuantizedVectorsFormat format,
+        int bits,
+        int numVectors,
+        Random random
+    ) throws Exception {
         // Set SQ_CONFIG so Faiss1040ScalarQuantizedKnnVectorsFormat can resolve the per-field
         // encoding at fieldsReader() / addField() time.
         final Map<String, String> attributes = Map.of(SQ_CONFIG, SQConfigParser.toCsv(SQConfig.builder().bits(bits).build()));
@@ -90,7 +101,7 @@ final class KNN1040ScalarQuantizedTestUtils {
             Version.LATEST,
             Version.LATEST,
             segmentName,
-            NUM_VECTORS,
+            numVectors,
             false,
             false,
             null,
@@ -112,12 +123,12 @@ final class KNN1040ScalarQuantizedTestUtils {
             @SuppressWarnings("unchecked")
             FlatFieldVectorsWriter<float[]> fieldWriter = (FlatFieldVectorsWriter<float[]>) writer.addField(fieldInfo);
 
-            for (int i = 0; i < NUM_VECTORS; i++) {
+            for (int i = 0; i < numVectors; i++) {
                 fieldWriter.addValue(i, randomVector(DIMENSION, random));
             }
 
             // null sortMap means unsorted segment — standard for non-index-time-sorted segments
-            writer.flush(NUM_VECTORS, null);
+            writer.flush(numVectors, null);
             writer.finish();
         }
 

@@ -52,6 +52,7 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
     // the lock object will not be needed
     protected final Object vectorSearcherHolderLockObject;
     protected final FieldInfos fieldInfos;
+    protected final boolean isMergeInstance;
 
     protected AbstractNativeEnginesKnnVectorsReader(final SegmentReadState state, final FlatVectorsReader flatVectorsReader) {
         this.flatVectorsReader = flatVectorsReader;
@@ -60,6 +61,33 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
         this.vectorSearcherHolder = new VectorSearcherHolder();
         this.vectorSearcherHolderLockObject = new Object();
         this.fieldInfos = state.fieldInfos;
+        this.isMergeInstance = false;
+    }
+
+    /**
+     * Copy constructor for {@link #getMergeInstance()}: shares {@code reader}'s read state and
+     * delegates vector reads to {@code flatVectorsReader}, normally the original flat reader's
+     * merge instance. The copy is used only by the merging thread and does not own the underlying
+     * resources; {@link #finishMerge()} releases merge resources.
+     */
+    protected AbstractNativeEnginesKnnVectorsReader(
+        final AbstractNativeEnginesKnnVectorsReader reader,
+        final FlatVectorsReader flatVectorsReader
+    ) {
+        this.flatVectorsReader = flatVectorsReader;
+        this.segmentReadState = reader.segmentReadState;
+        this.ioContext = reader.ioContext;
+        this.vectorSearcherHolder = reader.vectorSearcherHolder;
+        this.vectorSearcherHolderLockObject = reader.vectorSearcherHolderLockObject;
+        this.fieldInfos = reader.fieldInfos;
+        this.isMergeInstance = true;
+    }
+
+    @Override
+    public void finishMerge() throws IOException {
+        if (flatVectorsReader != null) {
+            flatVectorsReader.finishMerge();
+        }
     }
 
     /**
@@ -89,6 +117,11 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
      */
     @Override
     public void close() throws IOException {
+        if (isMergeInstance) {
+            // This copy shares the search reader's vector searcher and does not own it.
+            // Closing here would drop that searcher while queries are still using it.
+            return;
+        }
         final List<Closeable> closeables = new ArrayList<>();
         // Close reader.
         closeables.add(flatVectorsReader);
@@ -111,6 +144,11 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
     @Override
     public FloatVectorValues getFloatVectorValues(final String field) throws IOException {
         return flatVectorsReader.getFloatVectorValues(field);
+    }
+
+    @Override
+    public FloatVectorValues getFloatVectorValues(final String field, final DataAccessHint access) throws IOException {
+        return flatVectorsReader.getFloatVectorValues(field, access);
     }
 
     protected VectorSearcher loadMemoryOptimizedSearcherIfRequired(final FieldInfo fieldInfo) {

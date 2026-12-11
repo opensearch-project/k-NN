@@ -8,6 +8,7 @@ package org.opensearch.knn.memoryoptsearch.faiss.cagra;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.VectorEncoding;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.knn.memoryoptsearch.faiss.AbstractFaissHNSWIndex;
 import org.opensearch.knn.memoryoptsearch.faiss.FaissIndex;
@@ -91,6 +92,11 @@ public class FaissHNSWCagraIndex extends AbstractFaissHNSWIndex {
     @Override
     public FloatVectorValues getFloatValues(IndexInput indexInput) throws IOException {
         return flatVectors.getFloatValues(indexInput);
+    }
+
+    @Override
+    public FloatVectorValues getFloatValues(IndexInput indexInput, DataAccessHint access) throws IOException {
+        return flatVectors.getFloatValues(indexInput, access);
     }
 
     @Override
