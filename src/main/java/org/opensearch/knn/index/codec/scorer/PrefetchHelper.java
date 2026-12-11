@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
+import org.opensearch.knn.index.store.VectorPrefetchable;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -90,6 +91,12 @@ public class PrefetchHelper {
         final int numOrds
     ) throws IOException {
         Arrays.sort(ordsToPrefetch, 0, numOrds);
+        // An input that shapes its own reads takes the whole batch. Every other input, and one that declines the batch,
+        // gets the groups below.
+        if (indexInput instanceof VectorPrefetchable input
+            && input.prefetchVectors(baseOffset, oneVectorByteSize, ordsToPrefetch, numOrds)) {
+            return;
+        }
 
         int groupCount = 1;
         long groupStartOffset = baseOffset + (long) ordsToPrefetch[0] * oneVectorByteSize;
