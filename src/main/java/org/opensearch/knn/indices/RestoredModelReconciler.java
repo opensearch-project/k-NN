@@ -19,7 +19,6 @@ import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.unit.TimeValue;
-import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
@@ -68,6 +67,13 @@ public class RestoredModelReconciler {
     private final Client client;
     private final int modelsPerPage;
 
+    /**
+     * Creates the reconciler.
+     *
+     * @param modelDao       reads and fixes the model docs
+     * @param clusterService reads the model metadata in the cluster state
+     * @param client         sends the scroll and model metadata requests; k-NN passes its plugin client, so they run as the plugin subject
+     */
     public RestoredModelReconciler(ModelDao modelDao, ClusterService clusterService, Client client) {
         this(modelDao, clusterService, client, MODELS_PER_PAGE);
     }
@@ -224,28 +230,22 @@ public class RestoredModelReconciler {
 
     private SearchResponse scroll(String scrollId) {
         final PlainActionFuture<SearchResponse> future = PlainActionFuture.newFuture();
-        try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
-            client.searchScroll(new SearchScrollRequest(scrollId).scroll(SCROLL_KEEP_ALIVE), future);
-        }
+        client.searchScroll(new SearchScrollRequest(scrollId).scroll(SCROLL_KEEP_ALIVE), future);
         return future.actionGet();
     }
 
     private void clearScroll(String scrollId) {
         final ClearScrollRequest request = new ClearScrollRequest();
         request.addScrollId(scrollId);
-        try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
-            client.clearScroll(
-                request,
-                ActionListener.wrap(response -> {}, e -> log.warn("Failed to clear the scroll over the restored model index", e))
-            );
-        }
+        client.clearScroll(
+            request,
+            ActionListener.wrap(response -> {}, e -> log.warn("Failed to clear the scroll over the restored model index", e))
+        );
     }
 
     private void removeMetadata(String modelId) {
         final PlainActionFuture<AcknowledgedResponse> future = PlainActionFuture.newFuture();
-        try (ThreadContext.StoredContext ignored = client.threadPool().getThreadContext().stashContext()) {
-            client.execute(UpdateModelMetadataAction.INSTANCE, new UpdateModelMetadataRequest(modelId, true, null), future);
-        }
+        client.execute(UpdateModelMetadataAction.INSTANCE, new UpdateModelMetadataRequest(modelId, true, null), future);
         future.actionGet();
     }
 }

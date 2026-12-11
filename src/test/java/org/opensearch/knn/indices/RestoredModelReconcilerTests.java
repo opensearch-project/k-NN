@@ -86,6 +86,18 @@ public class RestoredModelReconcilerTests extends KNNSingleNodeTestCase {
         trainingJobClusterStateListenerMockedStatic.close();
     }
 
+    public void testThePluginBuildsTheReconcilerWithItsPluginClient() throws Exception {
+        final KNNPlugin plugin = getInstanceFromNode(org.opensearch.plugins.PluginsService.class).filterPlugins(KNNPlugin.class).get(0);
+        final java.lang.reflect.Field reconcilerField = KNNPlugin.class.getDeclaredField("restoredModelReconciler");
+        reconcilerField.setAccessible(true);
+        final java.lang.reflect.Field pluginClientField = KNNPlugin.class.getDeclaredField("pluginClient");
+        pluginClientField.setAccessible(true);
+        final java.lang.reflect.Field clientField = RestoredModelReconciler.class.getDeclaredField("client");
+        clientField.setAccessible(true);
+        // The scroll and metadata requests on the model index run as the plugin subject, not in a stashed context
+        assertSame(pluginClientField.get(plugin), clientField.get(reconcilerField.get(plugin)));
+    }
+
     public void testReconcile_whenModelIndexNotRestored_thenModelsAreUnchanged() throws Exception {
         putModel("training", ModelState.TRAINING, SOURCE_CLUSTER_NODE);
         putModel("no-doc", ModelState.CREATED, "");
