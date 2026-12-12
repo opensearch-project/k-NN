@@ -47,8 +47,15 @@ public class KNNVectorDVLeafFieldDataTests extends KNNTestCase {
         leafReaderContext = reader.getContext().leaves().get(0);
     }
 
+    // LogMergePolicy only merges adjacent segments, so forceMerge(1) keeps docs in the order they were added.
+    // The merge policy picked by newIndexWriterConfig can reorder them, which breaks tests that expect doc N
+    // to hold the Nth vector.
+    private static IndexWriterConfig newDocOrderPreservingWriterConfig() {
+        return newIndexWriterConfig(new MockAnalyzer(random())).setMergePolicy(newLogMergePolicy());
+    }
+
     private void createKNNVectorDocument(Directory directory) throws IOException {
-        IndexWriterConfig conf = newIndexWriterConfig(new MockAnalyzer(random()));
+        IndexWriterConfig conf = newDocOrderPreservingWriterConfig();
         IndexWriter writer = new IndexWriter(directory, conf);
         for (int i = 0; i < ALL_VECTORS.length; i++) {
             Document doc = new Document();
@@ -175,7 +182,7 @@ public class KNNVectorDVLeafFieldDataTests extends KNNTestCase {
         float[] vector3 = new float[] { 5.0f, 6.0f };
 
         try (Directory multiDocDir = newDirectory()) {
-            IndexWriterConfig conf = newIndexWriterConfig(new MockAnalyzer(random()));
+            IndexWriterConfig conf = newDocOrderPreservingWriterConfig();
             try (IndexWriter writer = new IndexWriter(multiDocDir, conf)) {
 
                 Document doc1 = new Document();
@@ -295,7 +302,7 @@ public class KNNVectorDVLeafFieldDataTests extends KNNTestCase {
         byte[] byteVector2 = new byte[] { 0, 50, -50, 100 };
 
         try (Directory byteVectorDir = newDirectory()) {
-            IndexWriterConfig conf = newIndexWriterConfig(new MockAnalyzer(random()));
+            IndexWriterConfig conf = newDocOrderPreservingWriterConfig();
             try (IndexWriter writer = new IndexWriter(byteVectorDir, conf)) {
                 Document doc1 = new Document();
                 doc1.add(new KnnByteVectorField(MOCK_INDEX_FIELD_NAME, byteVector1, VectorSimilarityFunction.EUCLIDEAN));
@@ -370,7 +377,7 @@ public class KNNVectorDVLeafFieldDataTests extends KNNTestCase {
         byte[] binaryVector2 = new byte[] { (byte) 0xFF, (byte) 0x00 };
 
         try (Directory binaryVectorDir = newDirectory()) {
-            IndexWriterConfig conf = newIndexWriterConfig(new MockAnalyzer(random()));
+            IndexWriterConfig conf = newDocOrderPreservingWriterConfig();
             try (IndexWriter writer = new IndexWriter(binaryVectorDir, conf)) {
                 Document doc1 = new Document();
                 doc1.add(new KnnByteVectorField(MOCK_INDEX_FIELD_NAME, binaryVector1, VectorSimilarityFunction.EUCLIDEAN));
