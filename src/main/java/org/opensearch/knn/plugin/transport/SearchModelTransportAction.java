@@ -22,18 +22,35 @@ import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
 
 import java.io.IOException;
+import java.util.Optional;
 
 public class SearchModelTransportAction extends HandledTransportAction<SearchRequest, SearchResponse> {
+    /** Starts the message for a model search that the allowlist refuses. */
+    static final String REFUSED_PART_MESSAGE = "model search does not accept ";
+
     private ModelDao modelDao;
 
     @Inject
     public SearchModelTransportAction(TransportService transportService, ActionFilters actionFilters) {
+        this(transportService, actionFilters, ModelDao.OpenSearchKNNModelDao.getInstance());
+    }
+
+    SearchModelTransportAction(TransportService transportService, ActionFilters actionFilters, ModelDao modelDao) {
         super(SearchModelAction.NAME, transportService, actionFilters, SearchRequest::new);
-        this.modelDao = ModelDao.OpenSearchKNNModelDao.getInstance();
+        this.modelDao = modelDao;
     }
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
+        Optional<String> refusedPart = ModelSearchCheck.refusedPart(request);
+        if (refusedPart.isPresent()) {
+            listener.onFailure(
+                new IllegalArgumentException(
+                    REFUSED_PART_MESSAGE + refusedPart.get() + "; use only " + ModelSearchCheck.ACCEPTED_FIELDS_TEXT
+                )
+            );
+            return;
+        }
         try {
             this.modelDao.search(request, listener);
         } catch (IOException e) {
