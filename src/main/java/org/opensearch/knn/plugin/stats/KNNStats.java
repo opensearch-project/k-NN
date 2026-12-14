@@ -235,6 +235,10 @@ public class KNNStats {
             KNNRemoteIndexBuildValue.STATUS_REQUEST_FAILURE_COUNT.getValue()
         );
         clientStatsMap.put(
+            KNNRemoteIndexBuildValue.STATUS_REQUEST_THROTTLED_COUNT.getName(),
+            KNNRemoteIndexBuildValue.STATUS_REQUEST_THROTTLED_COUNT.getValue()
+        );
+        clientStatsMap.put(
             KNNRemoteIndexBuildValue.INDEX_BUILD_SUCCESS_COUNT.getName(),
             KNNRemoteIndexBuildValue.INDEX_BUILD_SUCCESS_COUNT.getValue()
         );

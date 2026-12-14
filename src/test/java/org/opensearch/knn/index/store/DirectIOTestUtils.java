@@ -29,6 +29,7 @@ import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.test.IndexSettingsModule;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -41,16 +42,21 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
+import static org.opensearch.knn.common.KNNConstants.DIRECT_IO_READ_THREAD_POOL;
 
 /**
  * The one shared helper of the Direct I/O tests, named as k-NN names {@code PrefetchableScorerTestUtils}.
  */
-final class DirectIOTestUtils {
+public final class DirectIOTestUtils {
 
     static final String VEC_NAME = "_0_NativeEngines990KnnVectorsFormat_0.vec";
     static final String HALF_FLOAT_VEC_NAME = "_0_NativeEngines990HalfFloatKnnVectorsFormat_0.vec";
@@ -86,6 +92,16 @@ final class DirectIOTestUtils {
             CodecUtil.writeFooter(out);
         }
         return readAll(dir, name);
+    }
+
+    static void writeCodecFileSeededByName(final Directory dir, final String name, final int payloadBytes) throws IOException {
+        try (IndexOutput out = dir.createOutput(name, IOContext.DEFAULT)) {
+            CodecUtil.writeIndexHeader(out, CODEC_NAME, CODEC_VERSION, new byte[16], "0");
+            final byte[] payload = new byte[payloadBytes];
+            new Random(name.hashCode()).nextBytes(payload);
+            out.writeBytes(payload, payload.length);
+            CodecUtil.writeFooter(out);
+        }
     }
 
     static byte[] payload(final int bytes) {
@@ -225,7 +241,7 @@ final class DirectIOTestUtils {
     }
 
     // On the development desktop no Direct I/O test may skip.
-    static void assumeDirectIOSupported() {
+    public static void assumeDirectIOSupported() {
         assumeTrue("Requires O_DIRECT on this JDK and file system", isDirectIOSupported());
     }
 
@@ -254,6 +270,10 @@ final class DirectIOTestUtils {
         private final List<TestChannel> channels = new ArrayList<>();
         private final boolean withPlainChannel;
         private volatile Behaviour behaviour = Behaviour.NORMAL;
+        private volatile Behaviour poolBehaviour = Behaviour.NORMAL;
+        private volatile CountDownLatch poolRelease;
+        private volatile CountDownLatch poolReadLanded;
+        private final Semaphore heldPoolReads = new Semaphore(0);
 
         TestChannels() {
             this(false);
@@ -281,6 +301,36 @@ final class DirectIOTestUtils {
 
         void behave(final Behaviour behaviour) {
             this.behaviour = behaviour;
+        }
+
+        void behaveOnPoolThreads(final Behaviour behaviour) {
+            this.poolBehaviour = behaviour;
+        }
+
+        void holdPoolReads() {
+            poolRelease = new CountDownLatch(1);
+        }
+
+        void awaitHeldPoolReads(final int count) throws InterruptedException {
+            assertTrue("pool reads held", heldPoolReads.tryAcquire(count, 30, TimeUnit.SECONDS));
+        }
+
+        void releasePoolReads() {
+            if (poolRelease != null) {
+                poolRelease.countDown();
+            }
+        }
+
+        void holdTheNextSearchReadUntilAPoolRead() {
+            poolReadLanded = new CountDownLatch(1);
+        }
+
+        int poolReads() {
+            int total = 0;
+            for (final TestChannel channel : channels()) {
+                total += (int) channel.reads().stream().filter(Read::poolThread).count();
+            }
+            return total;
         }
 
         List<TestChannel> channels() {
@@ -324,7 +374,7 @@ final class DirectIOTestUtils {
         GARBAGE_THEN_THROW
     }
 
-    record Read(long position, int length) {
+    record Read(long position, int length, boolean poolThread) {
     }
 
     // Lucene's FilterFileChannel forwards every other FileChannel method, so only the positional read and the close
@@ -356,10 +406,40 @@ final class DirectIOTestUtils {
 
         @Override
         public int read(final ByteBuffer dst, final long position) throws IOException {
+            assertTrue("an O_DIRECT read needs a direct buffer", dst.isDirect());
+            final boolean poolThread = Thread.currentThread().getName().contains(DIRECT_IO_READ_THREAD_POOL);
             synchronized (reads) {
-                reads.add(new Read(position, dst.remaining()));
+                reads.add(new Read(position, dst.remaining(), poolThread));
             }
-            switch (owner.behaviour) {
+            final CountDownLatch landed = owner.poolReadLanded;
+            if (poolThread && owner.poolRelease != null) {
+                owner.heldPoolReads.release();
+                await(owner.poolRelease);
+            } else if (poolThread == false && landed != null) {
+                await(landed);
+                owner.poolReadLanded = null;
+            }
+            final int read = read(poolThread ? owner.poolBehaviour : owner.behaviour, dst, position);
+            final CountDownLatch waiting = owner.poolReadLanded;
+            if (poolThread && waiting != null) {
+                waiting.countDown();
+            }
+            return read;
+        }
+
+        private static void await(final CountDownLatch latch) throws IOException {
+            try {
+                if (latch.await(30, TimeUnit.SECONDS) == false) {
+                    throw new IOException("a held read was never released");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException();
+            }
+        }
+
+        private int read(final Behaviour behaviour, final ByteBuffer dst, final long position) throws IOException {
+            switch (behaviour) {
                 case THROW:
                     throw new IOException("injected read failure at " + position);
                 case GARBAGE_THEN_THROW: {

@@ -77,4 +77,25 @@ public class KNNValidationUtilTests extends KNNTestCase {
         );
         assertThat(ex.getMessage(), containsString("cannot be infinity"));
     }
+
+    public void testValidateFloatVectorValueArray_whenAllFinite_thenNoException() {
+        KNNValidationUtil.validateFloatVectorValue(new float[] { 1.0f, -2.5f, 0.0f, 3.14f });
+        KNNValidationUtil.validateFloatVectorValue((float[]) null); // null is a no-op
+    }
+
+    public void testValidateFloatVectorValueArray_whenContainsNaN_thenThrowException() {
+        Exception ex = expectThrows(
+            IllegalArgumentException.class,
+            () -> KNNValidationUtil.validateFloatVectorValue(new float[] { 1.0f, Float.NaN, 3.0f })
+        );
+        assertThat(ex.getMessage(), containsString("cannot be NaN"));
+    }
+
+    public void testValidateFloatVectorValueArray_whenContainsInfinity_thenThrowException() {
+        Exception ex = expectThrows(
+            IllegalArgumentException.class,
+            () -> KNNValidationUtil.validateFloatVectorValue(new float[] { 1.0f, Float.POSITIVE_INFINITY, 3.0f })
+        );
+        assertThat(ex.getMessage(), containsString("cannot be infinity"));
+    }
 }

@@ -78,6 +78,37 @@ public class KNNScriptScoringIT extends KNNCompressionRestTestCase {
         return List.<Object[]>of(new Object[] { CompressionTestConfig.X1 });
     }
 
+    // A knn_score (script_score) query vector with a NaN or infinite component must be rejected too. The float
+    // knn_score path scores in pure Java (no native HNSW), so this is correctness/consistency rather than a crash,
+    // but it must behave like the knn query path: reject with a 4xx rather than return NaN scores.
+    public void testKNNScriptScore_whenQueryVectorNonFinite_thenRejected() throws Exception {
+        createKnnIndex(INDEX_NAME, createKnnIndexMapping(FIELD_NAME, 2));
+        addKnnDoc(INDEX_NAME, "1", FIELD_NAME, new Float[] { 1.0f, 1.0f });
+        addKnnDoc(INDEX_NAME, "2", FIELD_NAME, new Float[] { 2.0f, 2.0f });
+
+        for (Float[] badVector : new Float[][] {
+            { Float.NaN, Float.NaN },
+            { 1.0f, Float.NaN },
+            { Float.POSITIVE_INFINITY, 1.0f },
+            { 1.0f, Float.NEGATIVE_INFINITY } }) {
+            Map<String, Object> scriptParams = new HashMap<>();
+            scriptParams.put("field", FIELD_NAME);
+            scriptParams.put("query_value", badVector);
+            scriptParams.put("space_type", SpaceType.L2.getValue());
+            Request request = constructKNNScriptQueryRequest(INDEX_NAME, new MatchAllQueryBuilder(), scriptParams, 2);
+            ResponseException e = expectThrows(ResponseException.class, () -> client().performRequest(request));
+            assertEquals("knn_score must reject a non-finite query vector", 400, e.getResponse().getStatusLine().getStatusCode());
+        }
+
+        Map<String, Object> okParams = new HashMap<>();
+        okParams.put("field", FIELD_NAME);
+        okParams.put("query_value", new float[] { 1.0f, 1.0f });
+        okParams.put("space_type", SpaceType.L2.getValue());
+        Response ok = client().performRequest(constructKNNScriptQueryRequest(INDEX_NAME, new MatchAllQueryBuilder(), okParams, 2));
+        assertEquals(200, ok.getStatusLine().getStatusCode());
+        deleteKNNIndex(INDEX_NAME);
+    }
+
     public void testKNNL2ScriptScore() throws Exception {
         testKNNScriptScore(SpaceType.L2);
     }

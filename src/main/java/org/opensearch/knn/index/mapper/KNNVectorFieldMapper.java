@@ -446,7 +446,12 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
                 // it first tries to use the given one then tries to get it from index setting when the space type is UNDEFINED.
                 resolveKNNMethodComponents(builder, parserContext, resolvedSpaceType);
                 // Validate if the KNN engine is allowed for index creation
-                validateBlockedKNNEngine(builder.knnMethodContext.get(), parserContext.indexVersionCreated());
+                validateBlockedKNNEngine(
+                    builder.knnMethodContext.get(),
+                    builder.topLevelEngine.isConfigured(),
+                    builder.originalParameters.getResolvedKnnMethodContext().getKnnEngine(),
+                    parserContext.indexVersionCreated()
+                );
                 validateFromKNNMethod(builder);
             }
 
@@ -496,24 +501,45 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
         }
 
         /**
-         * Validates whether the provided KNN engine is allowed for index creation.
+         * Validates whether the KNN engine of the field is allowed for index creation.
          * If the engine is NMSLIB and the OpenSearch version is 3.0.0 or later,
          * it throws an IllegalArgumentException to prevent new index creation.
          *
-         * @param knnMethodContext The KNN method configuration that contains the engine type.
+         * <p>When the field has a "method" block, the engine is read from it. That covers an engine set inside
+         * "method" and a top-level "engine" combined with "method", since the resolved engine is set on the same
+         * method context. When there is no "method" block but the top-level "engine" parameter is set, the engine is
+         * only available as the resolved engine. That case is checked for indices created on or after
+         * {@link KNNConstants#TOP_LEVEL_ENGINE_RESTRICTION_VERSION}, so indices created earlier through that path
+         * still load.
+         *
+         * @param knnMethodContext The KNN method configuration from the mapping, or null if "method" is not set.
+         * @param isTopLevelEngineConfigured Whether the top-level "engine" parameter is set in the mapping.
+         * @param resolvedKNNEngine The engine resolved for the field, from the resolved method context.
          * @param indexVersionCreated The OpenSearch version when the index is being created.
          * @throws IllegalArgumentException if the engine is NMSLIB and version is 3.0.0 or later.
          */
-        private void validateBlockedKNNEngine(KNNMethodContext knnMethodContext, Version indexVersionCreated) {
-            if (knnMethodContext == null) return;
-            KNNEngine engine = knnMethodContext.getKnnEngine();
-            if (engine.isRestricted(indexVersionCreated)) {
+        private void validateBlockedKNNEngine(
+            KNNMethodContext knnMethodContext,
+            boolean isTopLevelEngineConfigured,
+            KNNEngine resolvedKNNEngine,
+            Version indexVersionCreated
+        ) {
+            final KNNEngine engine;
+            if (knnMethodContext != null) {
+                engine = knnMethodContext.getKnnEngine();
+            } else if (isTopLevelEngineConfigured && indexVersionCreated.onOrAfter(KNNConstants.TOP_LEVEL_ENGINE_RESTRICTION_VERSION)) {
+                engine = resolvedKNNEngine;
+            } else {
+                return;
+            }
+            if (engine != null && engine.isRestricted(indexVersionCreated)) {
                 throw new IllegalArgumentException(
-                    engine.getName()
-                        + " engine is deprecated in OpenSearch "
-                        + " and cannot be used for new index creation in OpenSearch from  "
-                        + engine.getRestrictedFromVersion()
-                        + "."
+                    String.format(
+                        Locale.ROOT,
+                        "%s engine is deprecated and cannot be used for new index creation in OpenSearch from %s.",
+                        engine.getName(),
+                        engine.getRestrictedFromVersion()
+                    )
                 );
             }
         }

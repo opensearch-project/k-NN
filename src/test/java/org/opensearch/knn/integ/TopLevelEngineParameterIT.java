@@ -10,9 +10,11 @@ import lombok.SneakyThrows;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.opensearch.client.Request;
 import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -79,6 +81,29 @@ public class TopLevelEngineParameterIT extends KNNCompressionRestTestCase {
     }
 
     @SneakyThrows
+    public void testTopLevelNmslibEngine_thenBlocked() {
+        final String expectedMessage = "nmslib engine is deprecated and cannot be used for new index creation in OpenSearch from 3.0.0.";
+
+        // Top-level nmslib with no "method" block is rejected
+        ResponseException e = expectThrows(ResponseException.class, this::createTestIndexWithTopLevelNmslibOnly);
+        assertEquals(RestStatus.BAD_REQUEST.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains(expectedMessage));
+        deleteIndex(INDEX_NAME);
+
+        // Top-level nmslib with a "method" block that sets no engine is rejected
+        e = expectThrows(ResponseException.class, this::createTestIndexWithTopLevelNmslibAndMethodWithoutEngine);
+        assertEquals(RestStatus.BAD_REQUEST.getStatus(), e.getResponse().getStatusLine().getStatusCode());
+        assertTrue(e.getMessage(), e.getMessage().contains(expectedMessage));
+        deleteIndex(INDEX_NAME);
+
+        // Top-level faiss with no "method" block is still accepted
+        createTestIndexWithTopLevelEngine(KNNEngine.FAISS);
+        addKnnDoc(INDEX_NAME, "0", FIELD_NAME, TEST_VECTOR);
+        validateKNNSearch(INDEX_NAME, FIELD_NAME, DIMENSION, 1, K);
+        deleteIndex(INDEX_NAME);
+    }
+
+    @SneakyThrows
     public void testEngineWithCompression() {
         // faiss, 2x compression -> valid
         createTestIndexWithCompression(KNNEngine.FAISS, "2x");
@@ -96,6 +121,52 @@ public class TopLevelEngineParameterIT extends KNNCompressionRestTestCase {
         addKnnDoc(INDEX_NAME, "0", FIELD_NAME, TEST_VECTOR);
         validateKNNSearch(INDEX_NAME, FIELD_NAME, DIMENSION, 1, K);
         deleteIndex(INDEX_NAME);
+    }
+
+    // The nmslib mappings below do not add the compression fields, so the request fails on the engine block and
+    // not on an unsupported compression level for nmslib.
+    private void createTestIndexWithTopLevelNmslibOnly() throws IOException {
+        XContentBuilder builder = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("properties")
+            .startObject(FIELD_NAME)
+            .field("type", "knn_vector")
+            .field("dimension", DIMENSION)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, KNNEngine.NMSLIB.getName())
+            .endObject()
+            .endObject()
+            .endObject();
+        createKnnIndex(INDEX_NAME, builder.toString());
+    }
+
+    private void createTestIndexWithTopLevelNmslibAndMethodWithoutEngine() throws IOException {
+        XContentBuilder builder = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("properties")
+            .startObject(FIELD_NAME)
+            .field("type", "knn_vector")
+            .field("dimension", DIMENSION)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, KNNEngine.NMSLIB.getName())
+            .startObject(KNN_METHOD)
+            .field(NAME, METHOD_HNSW)
+            .endObject()
+            .endObject()
+            .endObject()
+            .endObject();
+        createKnnIndex(INDEX_NAME, builder.toString());
+    }
+
+    private void createTestIndexWithTopLevelEngine(KNNEngine engine) throws IOException {
+        XContentBuilder builder = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("properties")
+            .startObject(FIELD_NAME)
+            .field("type", "knn_vector")
+            .field("dimension", DIMENSION)
+            .field(TOP_LEVEL_PARAMETER_ENGINE, engine.getName());
+        addCompressionMappingFields(builder);
+        builder.endObject().endObject().endObject();
+        createKnnIndex(INDEX_NAME, builder.toString());
     }
 
     private void createTestIndexWithTopLevelEngineOnly() throws IOException {

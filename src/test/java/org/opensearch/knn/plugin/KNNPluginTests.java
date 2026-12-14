@@ -5,15 +5,20 @@
 
 package org.opensearch.knn.plugin;
 
+import org.opensearch.common.settings.Setting;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.index.query.KNNQueryBuilder;
 import org.opensearch.knn.search.processor.mmr.MMRKnnQueryTransformer;
 import org.opensearch.knn.search.processor.mmr.MMRQueryTransformer;
 import org.opensearch.plugins.ExtensiblePlugin;
+import org.opensearch.threadpool.ExecutorBuilder;
 
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -70,6 +75,21 @@ public class KNNPluginTests extends KNNTestCase {
 
         String expectedError = "Already load the MMR query transformer";
         assertTrue(exception.getMessage().contains(expectedError));
+    }
+
+    public void testGetExecutorBuilders_thenTrainingAndDirectIOReadPools() {
+        List<ExecutorBuilder<?>> builders = knnPlugin.getExecutorBuilders(Settings.EMPTY);
+        Set<String> keys = builders.stream()
+            .flatMap(builder -> builder.getRegisteredSettings().stream())
+            .map(Setting::getKey)
+            .collect(Collectors.toSet());
+
+        assertEquals(2, builders.size());
+        assertEquals(
+            Set.of("knn.size", "knn.queue_size", "thread_pool.knn_direct_io_read.size", "thread_pool.knn_direct_io_read.queue_size"),
+            keys
+        );
+        assertTrue(knnPlugin.getSettings().stream().noneMatch(setting -> setting.getKey().contains("direct_io_read")));
     }
 
     @SuppressWarnings("unchecked")
