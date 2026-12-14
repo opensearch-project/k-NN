@@ -395,6 +395,20 @@ public abstract class KNNWeight extends Weight {
             );
         }
 
+        // The native search cannot be interrupted once it starts, so a search whose deadline already passed (for
+        // example on an earlier segment) skips it, the way Lucene's HNSW searcher stops before visiting its first
+        // node when the timeout has fired. Like Lucene's collector, the empty result reports its hits as a lower
+        // bound rather than an exact count.
+        if (isQueryTimedOut()) {
+            final TopDocs timedOut = new TopDocs(new TotalHits(0, TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO), new ScoreDoc[0]);
+            return new PerLeafResult(
+                filterWeight == null ? null : filterBitSet,
+                filterCardinality,
+                timedOut,
+                PerLeafResult.SearchMode.APPROXIMATE_SEARCH
+            );
+        }
+
         final StopWatch annStopWatch = startStopWatch(log);
         final TopDocs topDocs = approximateSearch(context, filterBitSet, filterCardinality, k);
         stopStopWatchAndLog(log, annStopWatch, "ANN search", knnQuery.getShardId(), segmentName, knnQuery.getField());

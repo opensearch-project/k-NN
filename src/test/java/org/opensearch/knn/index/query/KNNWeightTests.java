@@ -30,6 +30,7 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.Sort;
+import org.apache.lucene.search.TotalHits;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.search.join.BitSetProducer;
 import org.apache.lucene.store.FSDirectory;
@@ -2045,6 +2046,57 @@ public class KNNWeightTests extends KNNWeightTestCase {
 
         assertEquals(PerLeafResult.SearchMode.EXACT_SEARCH, result.getSearchMode());
         assertEquals(0, result.getResult().scoreDocs.length);
+    }
+
+    /**
+     * The native search cannot be interrupted once it starts, so a leaf reached after the deadline has passed
+     * returns an empty approximate result without calling into JNI.
+     */
+    @SneakyThrows
+    public void testSearchLeaf_whenQueryTimedOutBeforeApproximateSearch_thenNativeSearchSkipped() {
+        final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
+        final QueryTimeout timedOut = () -> true;
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null, timedOut);
+        final LeafReaderContext leafReaderContext = segmentLeaf();
+
+        final PerLeafResult result = knnWeight.searchLeaf(leafReaderContext, K);
+
+        assertEquals(PerLeafResult.SearchMode.APPROXIMATE_SEARCH, result.getSearchMode());
+        assertEquals(0, result.getResult().scoreDocs.length);
+        assertEquals(TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO, result.getResult().totalHits.relation());
+        jniServiceMockedStatic.verifyNoInteractions();
+    }
+
+    private LeafReaderContext segmentLeaf() {
+        final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
+        final SegmentReader reader = mock(SegmentReader.class);
+        when(leafReaderContext.reader()).thenReturn(reader);
+
+        final FSDirectory directory = mock(FSDirectory.class);
+        when(reader.directory()).thenReturn(directory);
+        final SegmentInfo segmentInfo = new SegmentInfo(
+            directory,
+            Version.LATEST,
+            Version.LATEST,
+            SEGMENT_NAME,
+            100,
+            true,
+            false,
+            KNNCodecVersion.CURRENT_DEFAULT,
+            Map.of(),
+            new byte[StringHelper.ID_LENGTH],
+            Map.of(),
+            Sort.RELEVANCE
+        );
+        segmentInfo.setFiles(SEGMENT_FILES_DEFAULT);
+        final SegmentCommitInfo segmentCommitInfo = new SegmentCommitInfo(segmentInfo, 0, 0, 0, 0, 0, new byte[StringHelper.ID_LENGTH]);
+        when(reader.getSegmentInfo()).thenReturn(segmentCommitInfo);
+
+        final FieldInfos fieldInfos = mock(FieldInfos.class);
+        final FieldInfo fieldInfo = mock(FieldInfo.class);
+        when(reader.getFieldInfos()).thenReturn(fieldInfos);
+        when(fieldInfos.fieldInfo(any())).thenReturn(fieldInfo);
+        return leafReaderContext;
     }
 
     private LeafReaderContext memoryIndexLeaf(final float[] vector) {
