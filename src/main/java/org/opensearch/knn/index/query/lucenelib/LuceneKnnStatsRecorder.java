@@ -17,8 +17,11 @@ final class LuceneKnnStatsRecorder {
     private LuceneKnnStatsRecorder() {}
 
     /**
-     * Lucene's {@code TopKnnCollector.topDocs()} reports the number of vectors scored during graph
-     * traversal in {@code totalHits.value()}, unlike the native k-NN paths which put the result count there.
+     * Lucene's {@code TopKnnCollector.topDocs()} reports the number of vectors scored during graph traversal
+     * in {@code totalHits.value()}, unlike the native k-NN paths which put the result count there. It is
+     * built as {@code new TopDocs(new TotalHits(visitedCount(), relation), scoreDocs)}, so the value is
+     * always the visited count and only {@code relation} reflects early termination.
+     * {@code TimeLimitingKnnCollectorManager} propagates that value unchanged.
      */
     static void recordApproximate(final TopDocs perLeafResult) {
         KNNCounter.ANN_DISTANCE_COMPUTATIONS.add(totalHits(perLeafResult));
