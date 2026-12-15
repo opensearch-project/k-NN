@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Refactoring
 
 ### Enhancements
+* Send `project_link_to_base_layer` to the remote vector index build service, so graphs of well-separated clusters are connected. Set `knn.remote_index_build.project_link_to_base_layer.enabled` to `false` to turn it off [#3741](https://github.com/opensearch-project/k-NN/pull/3741)
 * Cache the `knn.feature.prefetch.enabled` feature flag and update it on cluster setting changes, instead of looking up cluster settings on every bulk score call [#3720](https://github.com/opensearch-project/k-NN/pull/3720)
 * Inline and prefetch SQ 2-bit and 4-bit native bulk scoring [#3727](https://github.com/opensearch-project/k-NN/pull/3727)
 * Score the vectors stored in the FAISS file (for example FP16 codes with native SIMD) in exact search with memory-optimized search, instead of reading the full precision flat vectors [#3723](https://github.com/opensearch-project/k-NN/pull/3723)

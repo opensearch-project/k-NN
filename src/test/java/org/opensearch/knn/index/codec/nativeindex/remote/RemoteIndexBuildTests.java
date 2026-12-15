@@ -53,6 +53,7 @@ import java.util.function.Supplier;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.opensearch.knn.index.KNNSettings.KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING;
 import static org.opensearch.knn.index.KNNSettings.KNN_REMOTE_VECTOR_REPOSITORY_SETTING;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.BUCKET;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.S3;
@@ -173,6 +174,7 @@ abstract class RemoteIndexBuildTests extends KNNTestCase {
         super.setUp();
         ClusterSettings clusterSettings = mock(ClusterSettings.class);
         when(clusterSettings.get(KNN_REMOTE_VECTOR_REPOSITORY_SETTING)).thenReturn("test-repo-name");
+        when(clusterSettings.get(KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING)).thenReturn(true);
         when(clusterService.getClusterSettings()).thenReturn(clusterSettings);
         KNNSettings.state().setClusterService(clusterService);
     }
