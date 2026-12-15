@@ -53,8 +53,8 @@ import java.util.Set;
  * <ul>
  *   <li>The request has no target indices, or none resolve to a concrete index.</li>
  *   <li>The index mapping has {@code "_source": {"enabled": false}} — nothing to filter.</li>
- *   <li>No target index has {@code index.knn.exclude_vectors_from_source} set to {@code true}
- *       (the default) — every index opted out.</li>
+ *   <li>The cluster setting {@code knn.search.exclude_vectors_from_source.enabled} is {@code false} —
+ *       the kill switch turns the processor off cluster-wide.</li>
  *   <li>The request explicitly disables source ({@code _source: false}) or fully enables it
  *       ({@code _source: true} with no includes/excludes).</li>
  *   <li>{@code stored_fields: _none_} — source is suppressed at the transport layer.</li>
@@ -69,8 +69,6 @@ import java.util.Set;
  *   <li>The user's {@code _source.includes} already covers the field (exact or glob pattern).</li>
  *   <li>The user's {@code _source.excludes} already covers the field (exact or glob pattern).</li>
  *   <li>The index mapping's {@code _source.excludes} already covers the field.</li>
- *   <li>The field's index has {@code index.knn.exclude_vectors_from_source} set to {@code false}.
- *       In a multi-index search only the fields of indices that keep the default are excluded.</li>
  * </ul>
  *
  * <p>Inner hits whose source is explicitly disabled ({@code _source: false}) are left unchanged;
@@ -130,9 +128,8 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
     /**
      * Resolves concrete index names from the request (handling aliases, wildcards, date-math)
      * and collects all exposed {@code knn_vector} field paths across those indices.
-     * Fields whose index has {@code _source} disabled or {@code index.knn.exclude_vectors_from_source}
-     * set to {@code false}, or that are already covered by the index-level {@code _source.excludes},
-     * are not included.
+     * Fields whose index has {@code _source} disabled, or that are already covered by the
+     * index-level {@code _source.excludes}, are not included.
      */
     private Set<String> getVectorFieldsFromMappings(SearchRequest request) {
         String[] indices = request.indices();
@@ -146,7 +143,7 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
 
         for (String indexName : concreteIndices) {
             IndexMetadata indexMetadata = state.metadata().index(indexName);
-            if (indexMetadata != null && KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.get(indexMetadata.getSettings())) {
+            if (indexMetadata != null) {
                 collectExposedVectorFields(indexMetadata, vectorFields);
             }
         }
@@ -287,10 +284,11 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
      * System-generated factory for {@link KNNSourceExcludesProcessor}.
      *
      * <p>{@link #shouldGenerate} is evaluated once per search request before the pipeline is built.
-     * It returns {@code false} for requests where applying source excludes would be a no-op or
-     * incorrect (parent-task sub-requests, source already disabled/fully-enabled, stored fields
-     * suppressed). Inner-hit source constraints are evaluated at {@link #processRequest} time
-     * since the factory does not have access to mapping data.
+     * It returns {@code false} when the {@code knn.search.exclude_vectors_from_source.enabled} kill switch
+     * is off, and for requests where applying source excludes would be a no-op or incorrect (parent-task
+     * sub-requests, source already disabled/fully-enabled, stored fields suppressed). Inner-hit source
+     * constraints are evaluated at {@link #processRequest} time since the factory does not have access
+     * to mapping data.
      */
     public static class Factory implements SystemGeneratedProcessor.SystemGeneratedFactory<SearchRequestProcessor> {
         public static final String TYPE = "knn_default_excludes_factory";
@@ -314,6 +312,10 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
         @Override
         public boolean shouldGenerate(ProcessorGenerationContext context) {
             if (context.searchRequest() == null) {
+                return false;
+            }
+
+            if (clusterService.getClusterSettings().get(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING) == false) {
                 return false;
             }
 

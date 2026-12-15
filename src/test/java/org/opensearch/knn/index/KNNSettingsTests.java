@@ -394,14 +394,14 @@ public class KNNSettingsTests extends KNNTestCase {
         );
     }
 
-    public void testExcludeVectorsFromSourceDefaultsToTrueAndIsRegisteredAsDynamicIndexSetting() {
-        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_DEFAULT_VALUE);
-        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.getDefault(Settings.EMPTY));
-        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.hasIndexScope());
-        assertTrue(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING.isDynamic());
+    public void testExcludeVectorsFromSourceDefaultsToTrueAndIsRegisteredAsDynamicClusterSetting() {
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE);
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.getDefault(Settings.EMPTY));
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.hasNodeScope());
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.isDynamic());
         assertTrue(
-            "the key must be registered, or an index could not carry it",
-            new KNNPlugin().getSettings().contains(KNNSettings.INDEX_KNN_EXCLUDE_VECTORS_FROM_SOURCE_SETTING)
+            "the key must be registered, or the cluster could not carry it",
+            new KNNPlugin().getSettings().contains(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING)
         );
     }
 }
