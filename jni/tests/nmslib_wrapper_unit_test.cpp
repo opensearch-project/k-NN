@@ -34,6 +34,9 @@ namespace nmslib_query_index_test {
     struct MockNMSIndex : similarity::Hnsw<float> {
         mutable int kCalled;
         mutable int efCalled = -1;
+        // KNNQueue stores the bare pointer it is handed and does not own it, so the result object has to outlive
+        // the Search() call that pushes it. Owning it here also frees it, which a bare new would not. See #1777.
+        mutable std::unique_ptr<similarity::Object> resultObject;
 
         explicit MockNMSIndex(const similarity::Space<float> &space, const similarity::ObjectVector &data): Hnsw(false,
                 space, data) {
@@ -51,9 +54,10 @@ namespace nmslib_query_index_test {
             } else {
                 kCalled = query->GetK();
             }
-            similarity::Object object(5, 0, 3*sizeof(float), new float[] { 2.2f, 2.5f, 2.6f });
-            similarity::Object* objectPtr = &object;
-            bool added = query->CheckAndAddToResult(0.0f, objectPtr);
+            // similarity::Object copies the payload into its own buffer, so the payload itself can live on the stack.
+            const float data[] = { 2.2f, 2.5f, 2.6f };
+            resultObject.reset(new similarity::Object(5, 0, sizeof(data), data));
+            bool added = query->CheckAndAddToResult(0.0f, resultObject.get());
         };
 
         void resetMocks() const {
@@ -64,17 +68,18 @@ namespace nmslib_query_index_test {
 
     class NmslibWrapperParametrizedTestFixture : public testing::TestWithParam<QueryIndexHNSWTestInput> {
     public:
-        NmslibWrapperParametrizedTestFixture() : space_(nullptr), index_(nullptr) {
+        NmslibWrapperParametrizedTestFixture() : index_(nullptr) {
             similarity::initLibrary();
             std::string spaceType = knn_jni::L2;
-            space_ = similarity::SpaceFactoryRegistry<float>::Instance().CreateSpace(
-                    spaceType, similarity::AnyParams());
+            space_.reset(similarity::SpaceFactoryRegistry<float>::Instance().CreateSpace(
+                    spaceType, similarity::AnyParams()));
             index_ = new MockNMSIndex(*space_, similarity::ObjectVector());
         };
 
     protected:
+        // index_ is handed to IndexWrapper::index (a unique_ptr) in the test body, which takes ownership of it.
         MockNMSIndex* index_;
-        similarity::Space<float>* space_; // Moved from local to member variable
+        std::unique_ptr<similarity::Space<float>> space_; // Moved from local to member variable
     };
 
 
@@ -110,10 +115,10 @@ namespace nmslib_query_index_test {
                         jniEnv, reinterpret_cast<jfloatArray>(query), nullptr))
                 .WillOnce(testing::Return(query));
 
-        knn_jni::nmslib_wrapper::QueryIndex(
+        test_util::FreeMockQueryResults(knn_jni::nmslib_wrapper::QueryIndex(
             &mockJNIUtil, jniEnv,
             reinterpret_cast<jlong>(indexWrapper.get()),
-            reinterpret_cast<jfloatArray>(&query), input.k, reinterpret_cast<jobject>(&methodParams));
+            reinterpret_cast<jfloatArray>(&query), input.k, reinterpret_cast<jobject>(&methodParams)));
 
         if (input.expectedHNSWQuery) {
             EXPECT_EQ(input.efSearch, index_->efCalled);

@@ -481,3 +481,15 @@ void test_util::setBitSet(uint64_t value, jlong* array, size_t size) {
     jlong bitmask = (1L << (value & 63));
     array[wordNum] |= bitmask;
 }
+
+void test_util::FreeMockQueryResults(jobjectArray results) {
+    if (results == nullptr) {
+        return;
+    }
+    auto *resultVector =
+            reinterpret_cast<std::vector<std::pair<int, float> *> *>(results);
+    for (auto *result : *resultVector) {
+        delete result;
+    }
+    delete resultVector;
+}
