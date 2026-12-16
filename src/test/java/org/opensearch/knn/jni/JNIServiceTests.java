@@ -1106,7 +1106,7 @@ public class JNIServiceTests extends KNNTestCase {
         }
     }
 
-    public void testWriteIndex_nmslib_when_io_exception_occured() {
+    public void testWriteIndex_nmslib_when_io_exception_occurred() {
         try {
             final IndexOutput indexOutput = new RasingIOExceptionIndexOutput();
             final IndexOutputWithBuffer indexOutputWithBuffer = new IndexOutputWithBuffer(indexOutput);
