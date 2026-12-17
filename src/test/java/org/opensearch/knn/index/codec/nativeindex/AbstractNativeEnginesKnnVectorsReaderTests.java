@@ -18,7 +18,6 @@ import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.KnnCollector;
-import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
@@ -39,7 +38,6 @@ import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -88,61 +86,31 @@ public class AbstractNativeEnginesKnnVectorsReaderTests extends KNNTestCase {
         verify(fvr).finishMerge();
     }
 
-    public void testMergeAndSearchInitializeIndependentSearchersInEitherOrder() throws IOException {
+    public void testLoadMemoryOptimizedSearcher_whenMergeInstance_thenThrowsBeforeLookingUpSupplier() throws IOException {
         final FieldInfo field = createKnnFieldInfo("field1", KNNEngine.FAISS, 0);
         final FieldInfos fields = new FieldInfos(new FieldInfo[] { field });
-        final KNNEngine faiss = spy(KNNEngine.FAISS);
-        final VectorSearcherFactory factory = mock(VectorSearcherFactory.class);
-        when(faiss.getVectorSearcherFactory()).thenReturn(factory);
-        try (MockedStatic<KNNEngine> engines = mockStatic(KNNEngine.class)) {
-            engines.when(() -> KNNEngine.getEngine(any())).thenReturn(faiss);
-            engines.when(KNNEngine::getEnginesThatCreateCustomSegmentFiles).thenReturn(ImmutableSet.of(faiss));
-            for (boolean mergeFirst : new boolean[] { true, false }) {
-                final FlatVectorsReader searchFlat = mock(FlatVectorsReader.class);
-                final FlatVectorsReader mergeFlat = mock(FlatVectorsReader.class);
-                final VectorSearcher searcher = mock(VectorSearcher.class);
-                final VectorSearcher mergeSearcher = mock(VectorSearcher.class);
-                when(factory.createVectorSearcher(any(), anyString(), same(field), any(), same(searchFlat))).thenReturn(searcher);
-                when(factory.createVectorSearcher(any(), anyString(), same(field), any(), same(mergeFlat))).thenReturn(mergeSearcher);
-
-                try (TestReader search = createReader(fields, Set.of("_0_165_field1.faiss"), searchFlat)) {
-                    final TestReader merge = new TestReader(search, mergeFlat);
-                    assertNotSame(search.vectorSearcherHolderLockObject, merge.vectorSearcherHolderLockObject);
-                    if (mergeFirst) {
-                        assertSame(mergeSearcher, merge.loadMemoryOptimizedSearcherIfRequired(field));
-                        assertFalse(search.vectorSearcherHolder.isSet());
-                    } else {
-                        assertSame(searcher, search.loadMemoryOptimizedSearcherIfRequired(field));
-                        assertFalse(merge.vectorSearcherHolder.isSet());
-                    }
-                    assertSame(mergeSearcher, merge.loadMemoryOptimizedSearcherIfRequired(field));
-                    assertSame(searcher, search.loadMemoryOptimizedSearcherIfRequired(field));
-                    merge.finishMerge();
-                    verify(mergeSearcher).close();
-                    assertSame(searcher, search.loadMemoryOptimizedSearcherIfRequired(field));
-                    verify(searcher, never()).close();
-                    verify(searchFlat, never()).close();
-                    verify(mergeFlat, never()).close();
-                    expectThrows(AlreadyClosedException.class, () -> merge.loadMemoryOptimizedSearcherIfRequired(field));
-                }
-                verify(searcher).close();
-                verify(searchFlat).close();
-            }
+        try (
+            TestReader search = createReader(fields, Set.of("_0_165_field1.faiss"), mock(FlatVectorsReader.class));
+            TestReader merge = spy(new TestReader(search, mock(FlatVectorsReader.class)))
+        ) {
+            final IllegalStateException exception = expectThrows(
+                IllegalStateException.class,
+                () -> merge.loadMemoryOptimizedSearcherIfRequired(field)
+            );
+            assertEquals("Cannot load a memory-optimized searcher from a merge reader", exception.getMessage());
+            verify(merge, never()).getVectorSearcherSupplier(any());
         }
     }
 
-    public void testFinishMerge_closesOwnSearcherEvenIfDelegateFails() throws IOException {
+    public void testFinishMerge_whenDelegateFails_thenCloseDoesNotRetryCleanup() throws IOException {
         final FlatVectorsReader mergeFlat = mock(FlatVectorsReader.class);
-        final VectorSearcher mergeSearcher = mock(VectorSearcher.class);
         final IOException failure = new IOException("finish failed");
         doThrow(failure).when(mergeFlat).finishMerge();
         try (TestReader search = createReader(new FieldInfos(new FieldInfo[0]), Set.of(), mock(FlatVectorsReader.class))) {
             final TestReader merge = new TestReader(search, mergeFlat);
-            merge.vectorSearcherHolder.setVectorSearcher(mergeSearcher);
             assertSame(failure, expectThrows(IOException.class, merge::finishMerge));
             merge.close();
             verify(mergeFlat).finishMerge();
-            verify(mergeSearcher).close();
             verify(mergeFlat, never()).close();
         }
     }

@@ -16,7 +16,6 @@ import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
-import org.apache.lucene.store.AlreadyClosedException;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.FileDataHint;
 import org.apache.lucene.store.FileTypeHint;
@@ -68,10 +67,7 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
         this.isMergeInstance = false;
     }
 
-    /**
-     * A merge borrows its flat reader but owns any searcher it lazily creates, even when the
-     * flat reader returns itself from {@link FlatVectorsReader#getMergeInstance()}.
-     */
+    /** A merge instance borrows a flat reader for reading vectors during the merge. */
     protected AbstractNativeEnginesKnnVectorsReader(
         final AbstractNativeEnginesKnnVectorsReader reader,
         final FlatVectorsReader flatVectorsReader
@@ -88,12 +84,10 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
         if (mergeFinished) {
             return;
         }
-        VectorSearcher mergeSearcher = null;
-        if (isMergeInstance) {
-            mergeFinished = true;
-            mergeSearcher = vectorSearcherHolder.getVectorSearcher();
+        mergeFinished = isMergeInstance;
+        if (flatVectorsReader != null) {
+            flatVectorsReader.finishMerge();
         }
-        IOUtils.close(mergeSearcher, flatVectorsReader == null ? null : flatVectorsReader::finishMerge);
     }
 
     /**
@@ -182,8 +176,8 @@ public abstract class AbstractNativeEnginesKnnVectorsReader extends KnnVectorsRe
     }
 
     protected VectorSearcher loadMemoryOptimizedSearcherIfRequired(final FieldInfo fieldInfo) {
-        if (mergeFinished) {
-            throw new AlreadyClosedException("Merge reader is closed");
+        if (isMergeInstance) {
+            throw new IllegalStateException("Cannot load a memory-optimized searcher from a merge reader");
         }
         if (vectorSearcherHolder.isSet()) {
             return vectorSearcherHolder.getVectorSearcher();

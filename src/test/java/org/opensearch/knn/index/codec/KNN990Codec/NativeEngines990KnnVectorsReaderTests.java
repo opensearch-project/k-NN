@@ -217,24 +217,28 @@ public class NativeEngines990KnnVectorsReaderTests extends KNNTestCase {
     }
 
     @SneakyThrows
-    public void testGetMergeInstance_whenFlatReaderReturnsSelf_thenOwnsSeparateSearcher() {
-        final FieldInfos fieldInfos = new FieldInfos(new FieldInfo[] {});
+    public void testGetMergeInstance_whenFlatReaderReturnsSelf_thenRejectsSearchAndPreservesSearchReader() {
+        final FieldInfos fieldInfos = new FieldInfos(new FieldInfo[] { createFieldInfo("field1", KNNEngine.FAISS, 0) });
         final FlatVectorsReader flatVectorsReader = mock(FlatVectorsReader.class);
         when(flatVectorsReader.getMergeInstance()).thenReturn(flatVectorsReader);
 
-        final NativeEngines990KnnVectorsReader reader = createReader(fieldInfos, Collections.emptySet(), flatVectorsReader);
-        final NativeEngines990KnnVectorsReader merge = (NativeEngines990KnnVectorsReader) reader.getMergeInstance();
         final VectorSearcher searcher = mock(VectorSearcher.class);
-        final VectorSearcher mergeSearcher = mock(VectorSearcher.class);
-        getVectorSearcherHolders(reader).setVectorSearcher(searcher);
-        getVectorSearcherHolders(merge).setVectorSearcher(mergeSearcher);
-        merge.close();
-        merge.finishMerge();
-        verify(mergeSearcher).close();
-        verify(flatVectorsReader).finishMerge();
-        verify(flatVectorsReader, never()).close();
-        verify(searcher, never()).close();
-        reader.close();
+        final float[] query = { 1, 2, 3 };
+        try (NativeEngines990KnnVectorsReader reader = createReader(fieldInfos, Collections.emptySet(), flatVectorsReader)) {
+            getVectorSearcherHolders(reader).setVectorSearcher(searcher);
+            final KnnVectorsReader merge = reader.getMergeInstance();
+            assertNotSame(reader, merge);
+            expectThrows(IllegalStateException.class, () -> merge.search("field1", query, null, null));
+            verify(searcher, never()).search(query, null, null);
+
+            merge.close();
+            merge.finishMerge();
+            verify(flatVectorsReader).finishMerge();
+            verify(flatVectorsReader, never()).close();
+            verify(searcher, never()).close();
+            reader.search("field1", query, null, null);
+            verify(searcher).search(query, null, null);
+        }
         verify(searcher).close();
         verify(flatVectorsReader).close();
     }
