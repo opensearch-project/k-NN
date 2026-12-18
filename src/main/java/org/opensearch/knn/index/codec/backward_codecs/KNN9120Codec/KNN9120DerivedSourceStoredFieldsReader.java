@@ -88,7 +88,7 @@ public class KNN9120DerivedSourceStoredFieldsReader extends StoredFieldsReader {
             return new KNN9120DerivedSourceStoredFieldsReader(
                 delegate.clone(),
                 derivedVectorFields,
-                derivedSourceReaders.cloneWithMerge(),
+                derivedSourceReaders.clone(),
                 segmentReadState,
                 shouldInject
             );
