@@ -6,6 +6,7 @@
 package org.opensearch.knn.sandbox.fixture;
 
 import org.opensearch.common.ValidationException;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.ParsingException;
 import org.opensearch.core.index.Index;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -26,6 +27,7 @@ import org.opensearch.knn.index.query.parser.MethodParametersParser;
 import org.opensearch.knn.indices.ModelDao;
 import org.opensearch.knn.indices.ModelMetadata;
 import org.opensearch.knn.indices.ModelState;
+import org.opensearch.test.IndexSettingsModule;
 import org.opensearch.test.OpenSearchTestCase;
 
 import java.util.Map;
@@ -114,6 +116,7 @@ public class FixtureQueryParamDeferralTests extends OpenSearchTestCase {
         final QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
         final KNNVectorFieldType mockKNNVectorField = mock(KNNVectorFieldType.class);
         when(mockQueryShardContext.index()).thenReturn(dummyIndex);
+        when(mockQueryShardContext.getIndexSettings()).thenReturn(IndexSettingsModule.newIndexSettings(dummyIndex, Settings.EMPTY));
         when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
         final String modelId = "fixture-model-no-method";
         when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(new KNNMappingConfig() {

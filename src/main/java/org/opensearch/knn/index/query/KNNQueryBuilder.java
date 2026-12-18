@@ -484,7 +484,11 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
 
         VectorQueryType vectorQueryType = getVectorQueryType(k, maxDistance, minScore);
         final String indexName = context.index().getName();
-        final boolean memoryOptimizedSearchEnabled = MemoryOptimizedSearchSupportSpec.isSupportedFieldType(knnVectorFieldType, indexName);
+        final boolean memoryOptimizedSearchEnabled = MemoryOptimizedSearchSupportSpec.isSupportedFieldType(
+            knnVectorFieldType,
+            indexName,
+            context.getIndexSettings().isWarmIndex()
+        );
         updateQueryStats(vectorQueryType);
 
         // This could be null in the case of when a model did not have serialized methodComponent information
