@@ -197,6 +197,10 @@ namespace test_util {
     size_t bits2words(uint64_t numBits);
 
     void setBitSet(uint64_t value, jlong* array, size_t size);
+
+    // MockJNIUtil::NewObjectArray and MockJNIUtil::NewObject stand in for JVM allocations by heap allocating a
+    // std::vector of std::pair, so whatever a QueryIndex-style call returns is owned by the test. See #1777.
+    void FreeMockQueryResults(jobjectArray results);
 // -------------------------------------------------------------------------------
 }  // namespace test_util
 

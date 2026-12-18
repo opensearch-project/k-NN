@@ -1618,6 +1618,8 @@ TEST(FaissIsSharedIndexStateRequired, BasicAssertions) {
     int pqM = 1;
     int pqCodeSize = 8;
     std::unique_ptr<faiss::IndexHNSW> indexHNSWL2(new faiss::IndexHNSW(d, hnswM, faiss::METRIC_L2));
+    // faiss::IndexIVF and faiss::IndexIDMapTemplate default own_fields to false, so the quantizer and the
+    // wrapped sub-index below have to be adopted explicitly or they outlive the unique_ptrs. See #1777.
     std::unique_ptr<faiss::IndexIVFPQ> indexIVFPQIP(new faiss::IndexIVFPQ(
                 new faiss::IndexFlat(d, faiss::METRIC_INNER_PRODUCT),
                 d,
@@ -1626,6 +1628,7 @@ TEST(FaissIsSharedIndexStateRequired, BasicAssertions) {
                 pqCodeSize,
                 faiss::METRIC_INNER_PRODUCT
             ));
+    indexIVFPQIP->own_fields = true;
     std::unique_ptr<faiss::IndexIVFPQ> indexIVFPQL2(new faiss::IndexIVFPQ(
                 new faiss::IndexFlat(d, faiss::METRIC_L2),
                 d,
@@ -1634,26 +1637,29 @@ TEST(FaissIsSharedIndexStateRequired, BasicAssertions) {
                 pqCodeSize,
                 faiss::METRIC_L2
             ));
-    std::unique_ptr<faiss::IndexIDMap> indexIDMapIVFPQL2(new faiss::IndexIDMap(
-                new faiss::IndexIVFPQ(
-                        new faiss::IndexFlat(d, faiss::METRIC_L2),
-                        d,
-                        ivfNlist,
-                        pqM,
-                        pqCodeSize,
-                        faiss::METRIC_L2
-                )
-            ));
-    std::unique_ptr<faiss::IndexIDMap> indexIDMapIVFPQIP(new faiss::IndexIDMap(
-                new faiss::IndexIVFPQ(
-                        new faiss::IndexFlat(d, faiss::METRIC_INNER_PRODUCT),
-                        d,
-                        ivfNlist,
-                        pqM,
-                        pqCodeSize,
-                        faiss::METRIC_INNER_PRODUCT
-                )
-            ));
+    indexIVFPQL2->own_fields = true;
+    auto *ivfPQL2ForIDMap = new faiss::IndexIVFPQ(
+            new faiss::IndexFlat(d, faiss::METRIC_L2),
+            d,
+            ivfNlist,
+            pqM,
+            pqCodeSize,
+            faiss::METRIC_L2
+    );
+    ivfPQL2ForIDMap->own_fields = true;
+    std::unique_ptr<faiss::IndexIDMap> indexIDMapIVFPQL2(new faiss::IndexIDMap(ivfPQL2ForIDMap));
+    indexIDMapIVFPQL2->own_fields = true;
+    auto *ivfPQIPForIDMap = new faiss::IndexIVFPQ(
+            new faiss::IndexFlat(d, faiss::METRIC_INNER_PRODUCT),
+            d,
+            ivfNlist,
+            pqM,
+            pqCodeSize,
+            faiss::METRIC_INNER_PRODUCT
+    );
+    ivfPQIPForIDMap->own_fields = true;
+    std::unique_ptr<faiss::IndexIDMap> indexIDMapIVFPQIP(new faiss::IndexIDMap(ivfPQIPForIDMap));
+    indexIDMapIVFPQIP->own_fields = true;
     jlong nullAddress = 0;
 
     ASSERT_FALSE(knn_jni::faiss_wrapper::IsSharedIndexStateRequired((jlong) indexHNSWL2.get()));
