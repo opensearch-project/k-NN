@@ -6,10 +6,12 @@
 package org.opensearch.knn.profile;
 
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.QueryTimeout;
 import org.apache.lucene.index.SegmentReader;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.util.BitSet;
+import org.opensearch.common.Nullable;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.engine.KNNEngine;
@@ -38,10 +40,17 @@ public class ProfileDefaultKNNWeight extends DefaultKNNWeight {
      * @param query
      * @param boost
      * @param filterWeight
+     * @param queryTimeout the search's query timeout, or null when it has none
      * @param profile ContextualProfileBreakdown based on KNNQuery
      */
-    public ProfileDefaultKNNWeight(KNNQuery query, float boost, Weight filterWeight, ContextualProfileBreakdown profile) {
-        super(query, boost, filterWeight);
+    public ProfileDefaultKNNWeight(
+        KNNQuery query,
+        float boost,
+        Weight filterWeight,
+        @Nullable QueryTimeout queryTimeout,
+        ContextualProfileBreakdown profile
+    ) {
+        super(query, boost, filterWeight, queryTimeout);
         this.profile = profile;
     }
 

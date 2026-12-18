@@ -202,7 +202,10 @@ public class MemoryOptimizedKNNWeightTests extends KNNTestCase {
             new TotalHits(1, TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO),
             new ScoreDoc[] { new ScoreDoc(0, 1.0f) }
         );
-        final MemoryOptimizedKNNWeight weight = filteredWeightReturningAnnResults(() -> true, partialAnnResults);
+        // Still within the deadline when the leaf is entered, expired by the time the ANN search returns.
+        final AtomicBoolean checkedOnce = new AtomicBoolean();
+        final QueryTimeout expiresDuringAnnSearch = () -> checkedOnce.getAndSet(true);
+        final MemoryOptimizedKNNWeight weight = filteredWeightReturningAnnResults(expiresDuringAnnSearch, partialAnnResults);
 
         final PerLeafResult result = weight.searchLeaf(leafContext, K);
 

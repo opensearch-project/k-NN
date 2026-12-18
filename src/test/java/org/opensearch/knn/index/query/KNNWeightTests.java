@@ -20,13 +20,17 @@ import org.apache.lucene.index.FilterLeafReader;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.QueryTimeout;
 import org.apache.lucene.index.SegmentCommitInfo;
 import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReader;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.FilteredDocIdSetIterator;
+import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.Sort;
+import org.apache.lucene.search.TotalHits;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.search.join.BitSetProducer;
 import org.apache.lucene.store.FSDirectory;
@@ -42,7 +46,11 @@ import org.mockito.Mockito;
 import org.opensearch.knn.common.FieldInfoExtractor;
 import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
+import org.opensearch.knn.profile.ProfileDefaultKNNWeight;
 import org.opensearch.knn.index.VectorDataType;
+import org.opensearch.search.internal.ContextIndexSearcher;
+import org.opensearch.search.profile.ContextualProfileBreakdown;
+import org.opensearch.search.profile.query.QueryProfiler;
 import org.opensearch.knn.index.codec.KNN990Codec.QuantizationConfigKNNCollector;
 import org.opensearch.knn.index.codec.KNNCodecVersion;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -105,7 +113,7 @@ import static org.opensearch.knn.utils.TopDocsTestUtils.buildTopDocs;
 public class KNNWeightTests extends KNNWeightTestCase {
     public void testSearchUsesWrappedFieldView() throws IOException {
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null, null);
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader segmentReader = mock(SegmentReader.class);
         final FieldInfos underlyingFieldInfos = mock(FieldInfos.class);
@@ -211,7 +219,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
 
         KNNWeight.initialize(modelDao);
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -275,7 +283,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(modelMetadata.getSpaceType()).thenReturn(spaceType);
 
         KNNWeight.initialize(modelDao);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -301,7 +309,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
     public void testScorer_whenNoVectorFieldsInDocument_thenEmptyScorerIsReturned() {
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
         KNNWeight.initialize(null);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -345,7 +353,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .thenReturn(knnQueryResults);
 
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -443,7 +451,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                 .build();
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
         final FieldInfos fieldInfos = mock(FieldInfos.class);
         final FieldInfo fieldInfo = mock(FieldInfo.class);
         final Map<String, String> attributesMap = ImmutableMap.of(
@@ -526,7 +534,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .build();
 
         final float boost = 1.0F;
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -674,7 +682,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(filterScorer.iterator()).thenReturn(DocIdSetIterator.all(filterDocIds.length + 1));
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
 
         final FieldInfos fieldInfos = mock(FieldInfos.class);
         final FieldInfo fieldInfo = mock(FieldInfo.class);
@@ -772,7 +780,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(filterScorer.iterator()).thenReturn(DocIdSetIterator.all(filterDocIds.length + 1));
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
 
         final FieldInfos fieldInfos = mock(FieldInfos.class);
         final FieldInfo fieldInfo = mock(FieldInfo.class);
@@ -874,7 +882,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             when(liveDocsBits.get(filterDocId)).thenReturn(true);
 
             final float boost = (float) randomDoubleBetween(0, 10, true);
-            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
             final Map<String, String> attributesMap = ImmutableMap.of(
                 KNN_ENGINE,
                 KNNEngine.FAISS.getName(),
@@ -955,7 +963,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .indexName(INDEX_NAME)
             .methodParameters(HNSW_METHOD_PARAMETERS)
             .build();
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -1045,7 +1053,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(liveDocsBits.get(filterDocId)).thenReturn(true);
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
         final Map<String, String> attributesMap = ImmutableMap.of(
             KNN_ENGINE,
             KNNEngine.FAISS.getName(),
@@ -1123,7 +1131,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, k, INDEX_NAME, FILTER_QUERY, null, null);
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
         final Map<String, String> attributesMap = ImmutableMap.of(
             KNN_ENGINE,
             KNNEngine.FAISS.getName(),
@@ -1234,7 +1242,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             ).thenReturn(getFilteredKNNQueryResults());
 
             // When
-            final KNNWeight knnWeight = new DefaultKNNWeight(mockKnnQuery, 1, filterQueryWeight);
+            final KNNWeight knnWeight = new DefaultKNNWeight(mockKnnQuery, 1, filterQueryWeight, null);
             knnWeight.searchLeaf(leafReaderContext, K);
 
             // Then
@@ -1288,7 +1296,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             );
 
             final float boost = (float) randomDoubleBetween(0, 10, true);
-            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
             final Map<String, String> attributesMap = ImmutableMap.of(
                 KNN_ENGINE,
                 KNNEngine.FAISS.getName(),
@@ -1342,7 +1350,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(filterScorer.iterator()).thenReturn(DocIdSetIterator.empty());
 
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, FILTER_QUERY, null, null);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, filterQueryWeight, null);
 
         final FieldInfos fieldInfos = mock(FieldInfos.class);
         final FieldInfo fieldInfo = mock(FieldInfo.class);
@@ -1389,7 +1397,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
 
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, FILTER_QUERY, parentFilter, null);
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
 
         // Execute
         final KNNScorer knnScorer = (KNNScorer) knnWeight.scorer(leafReaderContext);
@@ -1441,7 +1449,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .methodParameters(HNSW_METHOD_PARAMETERS)
             .parentsFilter(bitSetProducer)
             .build();
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 0.0f, null, null);
         // Execute
         Scorer knnScorer = knnWeight.scorer(leafReaderContext);
 
@@ -1519,7 +1527,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         when(filterScorer.iterator()).thenReturn(DocIdSetIterator.all(filterDocIds.length + 1));
 
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, filterQueryWeight, null);
 
         final FieldInfos fieldInfos = mock(FieldInfos.class);
         final FieldInfo fieldInfo = mock(FieldInfo.class);
@@ -1587,7 +1595,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .methodParameters(HNSW_METHOD_PARAMETERS)
             .build();
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -1729,7 +1737,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             .methodParameters(HNSW_METHOD_PARAMETERS)
             .build();
         final float boost = (float) randomDoubleBetween(0, 10, true);
-        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
 
         final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
         final SegmentReader reader = mock(SegmentReader.class);
@@ -1810,7 +1818,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                 .build();
 
             final float boost = (float) randomDoubleBetween(0, 10, true);
-            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+            final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
             final FieldInfos fieldInfos = mock(FieldInfos.class);
             final FieldInfo fieldInfo = mock(FieldInfo.class);
             final Map<String, String> attributesMap = ImmutableMap.of(
@@ -1899,7 +1907,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                     .build();
 
                 final float boost = (float) randomDoubleBetween(0, 10, true);
-                final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null);
+                final KNNWeight knnWeight = new DefaultKNNWeight(query, boost, null, null);
                 final FieldInfos fieldInfos = mock(FieldInfos.class);
                 final FieldInfo fieldInfo = mock(FieldInfo.class);
                 final Map<String, String> attributesMap = ImmutableMap.of(
@@ -1943,7 +1951,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         final LeafReaderContext leafReaderContext = memoryIndexLeaf(new float[] { 1.0f, 2.0f });
         final KNNQuery query = segmentLessQuery(SpaceType.L2);
 
-        final PerLeafResult result = new DefaultKNNWeight(query, 1.0f, null).searchLeaf(leafReaderContext, 3);
+        final PerLeafResult result = new DefaultKNNWeight(query, 1.0f, null, null).searchLeaf(leafReaderContext, 3);
 
         assertEquals(PerLeafResult.SearchMode.EXACT_SEARCH, result.getSearchMode());
         assertEquals(1, result.getResult().scoreDocs.length);
@@ -1961,7 +1969,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         KNNWeight.initialize(null);
         final LeafReaderContext leafReaderContext = memoryIndexLeaf(new float[] { 1.0f, 2.0f });
 
-        final PerLeafResult withSpaceType = new DefaultKNNWeight(segmentLessQuery(SpaceType.INNER_PRODUCT), 1.0f, null).searchLeaf(
+        final PerLeafResult withSpaceType = new DefaultKNNWeight(segmentLessQuery(SpaceType.INNER_PRODUCT), 1.0f, null, null).searchLeaf(
             leafReaderContext,
             3
         );
@@ -1969,7 +1977,10 @@ public class KNNWeightTests extends KNNWeightTestCase {
         assertEquals(12.0f, withSpaceType.getResult().scoreDocs[0].score, 1e-5f);
 
         // Without one, the field is scored with the EUCLIDEAN function it was indexed with.
-        final PerLeafResult withoutSpaceType = new DefaultKNNWeight(segmentLessQuery(null), 1.0f, null).searchLeaf(leafReaderContext, 3);
+        final PerLeafResult withoutSpaceType = new DefaultKNNWeight(segmentLessQuery(null), 1.0f, null, null).searchLeaf(
+            leafReaderContext,
+            3
+        );
         assertEquals(0.111111f, withoutSpaceType.getResult().scoreDocs[0].score, 1e-5f);
     }
 
@@ -1981,13 +1992,111 @@ public class KNNWeightTests extends KNNWeightTestCase {
     public void testExplain_whenLeafHasNoSegment_thenReportsQuerySpaceType() {
         KNNWeight.initialize(null);
         final LeafReaderContext leafReaderContext = memoryIndexLeaf(new float[] { 1.0f, 2.0f });
-        final KNNWeight knnWeight = new DefaultKNNWeight(segmentLessQuery(SpaceType.INNER_PRODUCT), 1.0f, null);
+        final KNNWeight knnWeight = new DefaultKNNWeight(segmentLessQuery(SpaceType.INNER_PRODUCT), 1.0f, null, null);
 
         final Explanation explanation = knnWeight.explain(leafReaderContext, 0, 12.0f);
 
         final String rendered = explanation.toString();
         assertTrue(rendered, rendered.contains("spaceType = " + SpaceType.INNER_PRODUCT.getValue()));
         assertFalse(rendered, rendered.contains("spaceType = " + SpaceType.L2.getValue()));
+    }
+
+    public void testGetQueryTimeout_whenGiven_thenSame() {
+        final QueryTimeout timeout = () -> false;
+
+        assertSame(timeout, new DefaultKNNWeight(segmentLessQuery(SpaceType.L2), 1.0f, null, timeout).getQueryTimeout());
+        assertNull(new DefaultKNNWeight(segmentLessQuery(SpaceType.L2), 1.0f, null, null).getQueryTimeout());
+    }
+
+    @SneakyThrows
+    public void testCreateWeight_thenWeightCarriesSearcherTimeout() {
+        final QueryTimeout timeout = () -> false;
+        final KNNQuery query = segmentLessQuery(SpaceType.L2);
+
+        final IndexSearcher searcher = mock(IndexSearcher.class);
+        when(searcher.getTimeout()).thenReturn(timeout);
+        final Weight weight = query.createWeight(searcher, ScoreMode.COMPLETE, 1.0f);
+        assertEquals(DefaultKNNWeight.class, weight.getClass());
+        assertSame(timeout, ((KNNWeight) weight).getQueryTimeout());
+
+        final ContextIndexSearcher profilingSearcher = mock(ContextIndexSearcher.class);
+        when(profilingSearcher.getTimeout()).thenReturn(timeout);
+        final QueryProfiler profiler = mock(QueryProfiler.class);
+        when(profilingSearcher.getProfiler()).thenReturn(profiler);
+        when(profiler.getProfileBreakdown(query)).thenReturn(mock(ContextualProfileBreakdown.class));
+        final Weight profiledWeight = query.createWeight(profilingSearcher, ScoreMode.COMPLETE, 1.0f);
+        assertEquals(ProfileDefaultKNNWeight.class, profiledWeight.getClass());
+        assertSame(timeout, ((KNNWeight) profiledWeight).getQueryTimeout());
+    }
+
+    /**
+     * Exact search checks the timeout before scoring each batch, so a search whose deadline has already passed
+     * scores nothing and returns the empty result instead of running the leaf to completion.
+     */
+    @SneakyThrows
+    public void testSearchLeaf_whenLeafHasNoSegmentAndQueryTimedOut_thenExactSearchStops() {
+        KNNWeight.initialize(null);
+        final LeafReaderContext leafReaderContext = memoryIndexLeaf(new float[] { 1.0f, 2.0f });
+        final QueryTimeout timedOut = () -> true;
+
+        final PerLeafResult result = new DefaultKNNWeight(segmentLessQuery(SpaceType.L2), 1.0f, null, timedOut).searchLeaf(
+            leafReaderContext,
+            3
+        );
+
+        assertEquals(PerLeafResult.SearchMode.EXACT_SEARCH, result.getSearchMode());
+        assertEquals(0, result.getResult().scoreDocs.length);
+    }
+
+    /**
+     * The native search cannot be interrupted once it starts, so a leaf reached after the deadline has passed
+     * returns an empty approximate result without calling into JNI.
+     */
+    @SneakyThrows
+    public void testSearchLeaf_whenQueryTimedOutBeforeApproximateSearch_thenNativeSearchSkipped() {
+        final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
+        final QueryTimeout timedOut = () -> true;
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null, timedOut);
+        final LeafReaderContext leafReaderContext = segmentLeaf();
+
+        final PerLeafResult result = knnWeight.searchLeaf(leafReaderContext, K);
+
+        assertEquals(PerLeafResult.SearchMode.APPROXIMATE_SEARCH, result.getSearchMode());
+        assertEquals(0, result.getResult().scoreDocs.length);
+        assertEquals(TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO, result.getResult().totalHits.relation());
+        jniServiceMockedStatic.verifyNoInteractions();
+    }
+
+    private LeafReaderContext segmentLeaf() {
+        final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
+        final SegmentReader reader = mock(SegmentReader.class);
+        when(leafReaderContext.reader()).thenReturn(reader);
+
+        final FSDirectory directory = mock(FSDirectory.class);
+        when(reader.directory()).thenReturn(directory);
+        final SegmentInfo segmentInfo = new SegmentInfo(
+            directory,
+            Version.LATEST,
+            Version.LATEST,
+            SEGMENT_NAME,
+            100,
+            true,
+            false,
+            KNNCodecVersion.CURRENT_DEFAULT,
+            Map.of(),
+            new byte[StringHelper.ID_LENGTH],
+            Map.of(),
+            Sort.RELEVANCE
+        );
+        segmentInfo.setFiles(SEGMENT_FILES_DEFAULT);
+        final SegmentCommitInfo segmentCommitInfo = new SegmentCommitInfo(segmentInfo, 0, 0, 0, 0, 0, new byte[StringHelper.ID_LENGTH]);
+        when(reader.getSegmentInfo()).thenReturn(segmentCommitInfo);
+
+        final FieldInfos fieldInfos = mock(FieldInfos.class);
+        final FieldInfo fieldInfo = mock(FieldInfo.class);
+        when(reader.getFieldInfos()).thenReturn(fieldInfos);
+        when(fieldInfos.fieldInfo(any())).thenReturn(fieldInfo);
+        return leafReaderContext;
     }
 
     private LeafReaderContext memoryIndexLeaf(final float[] vector) {
