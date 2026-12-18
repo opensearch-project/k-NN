@@ -490,6 +490,31 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         expectThrows(IllegalArgumentException.class, () -> knnQueryBuilder.doToQuery(mockQueryShardContext));
     }
 
+    public void testDoToQuery_whenRescoreOnByteField_thenException() {
+        for (KNNEngine engine : new KNNEngine[] { KNNEngine.LUCENE, KNNEngine.FAISS }) {
+            KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
+                .fieldName(FIELD_NAME)
+                .vector(new float[] { 1.0f, 2.0f })
+                .k(K)
+                .rescoreContext(RescoreContext.getDefault())
+                .build();
+            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+            when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
+            when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BYTE);
+            when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+            MethodComponentContext methodComponentContext = new MethodComponentContext(
+                org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+                ImmutableMap.of()
+            );
+            KNNMethodContext knnMethodContext = new KNNMethodContext(engine, SpaceType.L2, methodComponentContext);
+            when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 2));
+
+            Exception e = expectThrows(IllegalArgumentException.class, () -> knnQueryBuilder.doToQuery(mockQueryShardContext));
+            assertEquals("[knn] rescore is not supported for field [" + FIELD_NAME + "] with data_type [byte]", e.getMessage());
+        }
+    }
+
     public void testDoToQuery_whenRadialSearchOnBinaryIndex_thenException() {
         float[] queryVector = { 1.0f };
         KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
