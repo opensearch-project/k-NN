@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@link SwitchableIndexInput} that opened them, which closes each exactly once.
  */
 @Log4j2
-public final class DirectIOVectorIndexInput extends IndexInput {
+public final class DirectIOVectorIndexInput extends IndexInput implements VectorPrefetchable {
 
     private static final AtomicLong IDS = new AtomicLong();
     private static final int MAX_RANGE_BYTES = 128 * 1024;
@@ -67,6 +67,8 @@ public final class DirectIOVectorIndexInput extends IndexInput {
     private final List<PrefetchRangeTask> batch = new ArrayList<>();
     private boolean hintsPending;
     private long batchBytes;
+    // Whether the pending batch came whole from prefetchVectors, which closes it to plain hints until its first read.
+    private boolean batchFromCall;
 
     DirectIOVectorIndexInput(
         final String description,
@@ -319,6 +321,7 @@ public final class DirectIOVectorIndexInput extends IndexInput {
         if (hintsPending) {
             hintsPending = false;
             startBatch(absolute);
+            batchFromCall = false;
         }
         final PrefetchRangeTask range = hintedRange(absolute);
         return range == null ? readThroughWindow(absolute) : readHinted(range, absolute);
@@ -515,17 +518,69 @@ public final class DirectIOVectorIndexInput extends IndexInput {
             originalInput.prefetch(prefetchOffset, prefetchLength);
             return;
         }
+        if (batchFromCall) {
+            // The batch call named every vector the caller reads next, so a plain hint, such as one per vector from
+            // Lucene's KnnVectorValues.prefetch, would only hold some of the same blocks again.
+            return;
+        }
         if (hintsPending == false) {
             // The first hint after a read starts a new batch, and drops what the last one left unread.
             dropBatch();
             hintsPending = true;
         }
         if (prefetchLength == 0) {
-            return; // holds nothing, but still ended the last batch, as any hint does
+            // Holds nothing, but still ended the last batch, as any hint does.
+            return;
         }
+        hold(prefetchOffset, prefetchLength);
+    }
+
+    /**
+     * Takes a batch of vector reads whole and holds the ranges this input will read for it. The call drops the last
+     * batch, and the next read starts this one. Vectors close together share one range, which spans at most 128 KiB
+     * of vector bytes. Under the {@code bytes} read profile a range also ends before a whole block that holds none of
+     * the batch's vectors. Until the next read, plain {@link #prefetch} hints add nothing. A batch past this input's
+     * end throws before anything is dropped or held.
+     *
+     * @return false, holding nothing, if this file reads through the original input
+     */
+    @Override
+    public boolean prefetchVectors(final long baseOffset, final long vectorByteLength, final int[] sortedOrds, final int numOrds)
+        throws IOException {
+        ensureOpen();
+        final long first = baseOffset + (long) sortedOrds[0] * vectorByteLength;
+        final long end = baseOffset + (long) sortedOrds[numOrds - 1] * vectorByteLength + vectorByteLength;
+        Objects.checkFromIndexSize(first, end - first, length);
+        if (file.hasFailed()) {
+            return false;
+        }
+        dropBatch();
+        hintsPending = true;
+        batchFromCall = true;
+        final boolean skipsEmptyBlocks = file.readProfile() == DirectIOReadProfile.BYTES;
+        final long block = file.blockSize();
+        long groupStart = first;
+        long groupEnd = first + vectorByteLength;
+        for (int i = 1; i < numOrds; i++) {
+            final long start = baseOffset + (long) sortedOrds[i] * vectorByteLength;
+            // Blocks are taken over the file offset, since a slice need not start on a block boundary.
+            final boolean tooLong = start + vectorByteLength - groupStart > MAX_RANGE_BYTES;
+            final boolean emptyBlock = skipsEmptyBlocks && (offset + start) / block > (offset + groupEnd - 1) / block + 1;
+            if (tooLong || emptyBlock) {
+                hold(groupStart, groupEnd - groupStart);
+                groupStart = start;
+            }
+            groupEnd = start + vectorByteLength;
+        }
+        hold(groupStart, groupEnd - groupStart);
+        return true;
+    }
+
+    // One aligned range for a hint or a group, held if it fits the range and batch limits.
+    private void hold(final long prefetchOffset, final long prefetchLength) {
         final long start = file.alignDown(offset + prefetchOffset);
         final long span = file.alignUp(offset + prefetchOffset + prefetchLength) - start;
-        // PrefetchHelper's groups span at most MAX_RANGE_BYTES, which aligned covers at most one more block.
+        // A group, from PrefetchHelper or the batch call, spans at most MAX_RANGE_BYTES, which aligned covers at most one more block.
         if (span <= MAX_RANGE_BYTES + file.blockSize() && batchBytes + span <= MAX_BATCH_BYTES) {
             batchBytes += span;
             batch.add(new PrefetchRangeTask(file, start, (int) span));

@@ -10,6 +10,7 @@ import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.store.IndexInput;
 import org.opensearch.common.util.io.IOUtils;
+import org.opensearch.knn.index.KNNSettings;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -75,6 +76,8 @@ final class DirectIOFile implements Closeable {
     private final FileChannel channel;
     private final int blockSize;
     private final long fileLength;
+    // The node's read profile, read once when the file opens. The setting is static, so a file never sees it change.
+    private final DirectIOReadProfile readProfile;
     private final AtomicBoolean failed = new AtomicBoolean();
 
     private DirectIOFile(final Path path, final FileChannel channel, final int blockSize, final long fileLength) {
@@ -82,6 +85,7 @@ final class DirectIOFile implements Closeable {
         this.channel = channel;
         this.blockSize = blockSize;
         this.fileLength = fileLength;
+        this.readProfile = KNNSettings.getDirectIORescoreReadProfile();
     }
 
     // The two checks that need the device: the O_DIRECT open and the byte comparison against the directory chain.
@@ -201,6 +205,10 @@ final class DirectIOFile implements Closeable {
 
     int blockSize() {
         return blockSize;
+    }
+
+    DirectIOReadProfile readProfile() {
+        return readProfile;
     }
 
     Path path() {
