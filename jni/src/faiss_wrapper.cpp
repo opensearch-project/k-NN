@@ -1047,6 +1047,10 @@ void knn_jni::faiss_wrapper::InitLibrary() {
     //	omp_set_num_threads(1);
 }
 
+jlong knn_jni::faiss_wrapper::GetHnswDistanceComputations() {
+    return static_cast<jlong>(faiss::hnsw_stats.ndis);
+}
+
 jbyteArray knn_jni::faiss_wrapper::TrainIndex(knn_jni::JNIUtilInterface * jniUtil, JNIEnv * env, jobject parametersJ,
                                               jint dimensionJ, jlong trainVectorsPointerJ) {
     // First, we need to build the index

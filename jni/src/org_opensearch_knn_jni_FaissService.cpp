@@ -480,6 +480,16 @@ JNIEXPORT void JNICALL Java_org_opensearch_knn_jni_FaissService_initLibrary(JNIE
     }
 }
 
+JNIEXPORT jlong JNICALL Java_org_opensearch_knn_jni_FaissService_getHnswDistanceComputations(JNIEnv * env, jclass cls)
+{
+    try {
+        return knn_jni::faiss_wrapper::GetHnswDistanceComputations();
+    } catch (...) {
+        jniUtil.CatchCppExceptionAndThrowJava(env);
+    }
+    return 0;
+}
+
 JNIEXPORT jbyteArray JNICALL Java_org_opensearch_knn_jni_FaissService_trainIndex(JNIEnv * env, jclass cls,
                                                                                  jobject parametersJ,
                                                                                  jint dimensionJ,

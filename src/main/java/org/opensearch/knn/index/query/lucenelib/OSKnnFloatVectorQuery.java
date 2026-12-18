@@ -5,10 +5,17 @@
 
 package org.opensearch.knn.index.query.lucenelib;
 
+import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.QueryTimeout;
+import org.apache.lucene.search.AcceptDocs;
+import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.search.knn.KnnCollectorManager;
 import org.opensearch.knn.index.query.rescore.RescoreContext;
+
+import java.io.IOException;
 
 /**
  * OpenSearch wrapper around Lucene's KnnByteVectorQuery that customizes
@@ -32,6 +39,26 @@ public final class OSKnnFloatVectorQuery extends KnnFloatVectorQuery {
         super(fieldName, floatQueryVector, luceneK, filterQuery);
         this.k = k;
         this.rescoreK = rescoreK;
+    }
+
+    @Override
+    protected TopDocs approximateSearch(
+        LeafReaderContext context,
+        AcceptDocs acceptDocs,
+        int visitedLimit,
+        KnnCollectorManager knnCollectorManager
+    ) throws IOException {
+        final TopDocs perLeafResult = super.approximateSearch(context, acceptDocs, visitedLimit, knnCollectorManager);
+        LuceneKnnStatsRecorder.recordApproximate(perLeafResult);
+        return perLeafResult;
+    }
+
+    @Override
+    protected TopDocs exactSearch(LeafReaderContext context, DocIdSetIterator acceptIterator, QueryTimeout queryTimeout)
+        throws IOException {
+        final TopDocs perLeafResult = super.exactSearch(context, acceptIterator, queryTimeout);
+        LuceneKnnStatsRecorder.recordExact(perLeafResult);
+        return perLeafResult;
     }
 
     @Override

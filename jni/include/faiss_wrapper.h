@@ -136,6 +136,11 @@ namespace knn_jni {
         // Perform initilization operations for the library
         void InitLibrary();
 
+        // Return the process-wide cumulative count of distance computations performed by Faiss HNSW graph
+        // traversal. Reads faiss::hnsw_stats, which Faiss accumulates across all HNSW searches, so this is a
+        // monotonic node-level total rather than a per-query value.
+        jlong GetHnswDistanceComputations();
+
         // Create an empty index defined by the values in the Java map, parametersJ. Train the index with
         // the vector of floats located at trainVectorsPointerJ.
         //

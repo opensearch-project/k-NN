@@ -7,6 +7,7 @@ package org.opensearch.knn.plugin.stats;
 
 import org.opensearch.knn.KNNTestCase;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -21,6 +22,15 @@ public class KNNStatsTests extends KNNTestCase {
         super.tearDown();
         for (KNNRemoteIndexBuildValue value : KNNRemoteIndexBuildValue.values()) {
             value.reset();
+        }
+        // KNNCounter is process-wide static state, so leaving values behind would leak into other tests.
+        for (KNNCounter counter : List.of(
+            KNNCounter.PRE_ANN_EXACT_SEARCH_REQUESTS,
+            KNNCounter.POST_ANN_EXACT_SEARCH_REQUESTS,
+            KNNCounter.ANN_DISTANCE_COMPUTATIONS,
+            KNNCounter.EXACT_DISTANCE_COMPUTATIONS
+        )) {
+            counter.set(0);
         }
     }
 
@@ -68,5 +78,44 @@ public class KNNStatsTests extends KNNTestCase {
         assertEquals(1L, (long) (Long) clientStats.get(KNNRemoteIndexBuildValue.INDEX_BUILD_MERGE_ABORT_EXCEPTION.getName()));
         assertEquals(2L, (long) (Long) clientStats.get(KNNRemoteIndexBuildValue.INDEX_BUILD_TERMINAL_EXCEPTION.getName()));
         assertEquals(0L, (long) (Long) clientStats.get(KNNRemoteIndexBuildValue.INDEX_BUILD_FAILURE_COUNT.getName()));
+    }
+
+    /**
+     * The counters that make filtered search branch selection observable are all surfaced as node stats.
+     */
+    public void testFilteredSearchBranchStatsAreRegistered() {
+        final Map<String, KNNStat<?>> stats = new KNNStats().getStats();
+
+        for (StatNames statName : List.of(
+            StatNames.PRE_ANN_EXACT_SEARCH_REQUESTS,
+            StatNames.POST_ANN_EXACT_SEARCH_REQUESTS,
+            StatNames.ANN_DISTANCE_COMPUTATIONS,
+            StatNames.EXACT_DISTANCE_COMPUTATIONS
+        )) {
+            assertTrue("missing stat " + statName.getName(), stats.containsKey(statName.getName()));
+            assertFalse("expected a node stat for " + statName.getName(), stats.get(statName.getName()).isClusterLevel());
+        }
+    }
+
+    /**
+     * The exact search counters read straight through their suppliers, and {@code ann_distance_computations} sums
+     * the Java counter with the Faiss total read over JNI. Faiss contributes 0 when its library is not loaded, so
+     * the Java side must still be visible.
+     */
+    public void testDistanceComputationStatsReflectCounterValues() {
+        final long annBefore = (Long) new KNNStats().getStats().get(StatNames.ANN_DISTANCE_COMPUTATIONS.getName()).getValue();
+        final long exactBefore = (Long) new KNNStats().getStats().get(StatNames.EXACT_DISTANCE_COMPUTATIONS.getName()).getValue();
+
+        KNNCounter.ANN_DISTANCE_COMPUTATIONS.add(300);
+        KNNCounter.EXACT_DISTANCE_COMPUTATIONS.add(700);
+        KNNCounter.PRE_ANN_EXACT_SEARCH_REQUESTS.increment();
+        KNNCounter.POST_ANN_EXACT_SEARCH_REQUESTS.increment();
+        KNNCounter.POST_ANN_EXACT_SEARCH_REQUESTS.increment();
+
+        final Map<String, KNNStat<?>> stats = new KNNStats().getStats();
+        assertEquals(annBefore + 300, (long) (Long) stats.get(StatNames.ANN_DISTANCE_COMPUTATIONS.getName()).getValue());
+        assertEquals(exactBefore + 700, (long) (Long) stats.get(StatNames.EXACT_DISTANCE_COMPUTATIONS.getName()).getValue());
+        assertEquals(1L, (long) (Long) stats.get(StatNames.PRE_ANN_EXACT_SEARCH_REQUESTS.getName()).getValue());
+        assertEquals(2L, (long) (Long) stats.get(StatNames.POST_ANN_EXACT_SEARCH_REQUESTS.getName()).getValue());
     }
 }

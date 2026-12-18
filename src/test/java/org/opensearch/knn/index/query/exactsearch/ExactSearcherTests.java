@@ -27,6 +27,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.index.SpaceType;
+import org.opensearch.knn.plugin.stats.KNNCounter;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.codec.KNNCodecVersion;
 import org.opensearch.knn.index.engine.KNNEngine;
@@ -323,6 +324,47 @@ public class ExactSearcherTests extends KNNTestCase {
             Mockito.verify(leafReaderContext).reader();
             assertEquals(1, docs.scoreDocs.length);
             assertEquals(spaceType.getKnnVectorSimilarityFunction().compare(queryVector, vector), docs.scoreDocs[0].score, 1e-6f);
+        }
+    }
+
+    /**
+     * With no filter there is no cardinality to read at the call site, so the distance computations have to be
+     * counted from the scoring loop itself. Every vector in the segment is scored, so the counter must advance
+     * even though the matched-docs iterator is null.
+     */
+    @SneakyThrows
+    public void testExactSearch_whenMatchedDocsIsNull_thenCountsDistanceComputations() {
+        final float[] queryVector = new float[] { 0.1f, 2.0f, 3.0f };
+        final List<float[]> vectors = List.of(
+            new float[] { 0.3f, 4.0f, 1.0f },
+            new float[] { 1.3f, 2.0f, 5.0f },
+            new float[] { 0.9f, 1.0f, 0.5f }
+        );
+        final SpaceType spaceType = SpaceType.L2;
+        final int k = 10;
+
+        final long before = KNNCounter.EXACT_DISTANCE_COMPUTATIONS.getCount();
+
+        final ExactSearcher.ExactSearcherContext.ExactSearcherContextBuilder exactSearcherContextBuilder =
+            ExactSearcher.ExactSearcherContext.builder().field(FIELD_NAME).floatQueryVector(queryVector).k(k);
+        try (MockedStatic<KNNVectorValuesFactory> vectorValuesFactoryMockedStatic = Mockito.mockStatic(KNNVectorValuesFactory.class)) {
+            ExactSearcher exactSearcher = new ExactSearcher(null);
+            final LeafReaderContext leafReaderContext = mock(LeafReaderContext.class);
+            final SegmentReader reader = mock(SegmentReader.class);
+
+            final FieldInfos fieldInfos = mock(FieldInfos.class);
+            final FieldInfo fieldInfo = mock(FieldInfo.class);
+            when(fieldInfo.getAttribute(SPACE_TYPE)).thenReturn(spaceType.getValue());
+            when(reader.getFieldInfos()).thenReturn(fieldInfos);
+            when(fieldInfos.fieldInfo(FIELD_NAME)).thenReturn(fieldInfo);
+            final KNNVectorValues knnFloatVectorValues = TestVectorValues.createKNNFloatVectorValues(vectors);
+            when(leafReaderContext.reader()).thenReturn(reader);
+            vectorValuesFactoryMockedStatic.when(() -> KNNVectorValuesFactory.getVectorValues(fieldInfo, reader))
+                .thenReturn(knnFloatVectorValues);
+
+            exactSearcher.searchLeaf(leafReaderContext, exactSearcherContextBuilder.build());
+
+            assertEquals(before + vectors.size(), (long) KNNCounter.EXACT_DISTANCE_COMPUTATIONS.getCount());
         }
     }
 
