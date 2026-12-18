@@ -11,6 +11,7 @@ import org.apache.lucene.codecs.lucene95.HasIndexSlice;
 import org.apache.lucene.index.ByteVectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.store.IndexInput;
+import org.opensearch.knn.index.store.DirectIOVectorIndexInput;
 
 import java.io.IOException;
 
@@ -24,6 +25,11 @@ import java.io.IOException;
  */
 @UtilityClass
 public class WarmupUtil {
+    static final int READ_BUFFER_SIZE = 64 * 1024;
+    // Sink for sampled bytes so JIT dead-load / escape analysis cannot elide warmup reads.
+    @SuppressWarnings("unused")
+    private static volatile int warmupSink;
+
     /**
      * Warms up float vector data by reading all underlying bytes into the page cache.
      * <p>
@@ -71,15 +77,32 @@ public class WarmupUtil {
     }
 
     /**
-     * Warms up an {@link IndexInput} by sequentially reading every byte from the beginning.
+     * Warms up an {@link IndexInput} by sequentially reading all bytes in buffered chunks from the
+     * beginning into the OS page cache.
+     *
+     * <p>Skips {@link DirectIOVectorIndexInput} because {@code O_DIRECT} reads bypass the OS page
+     * cache and therefore cannot warm it.
      *
      * @param indexInput the index input to warm up
      * @throws IOException if an I/O error occurs during reading
      */
     public static void readAll(@NonNull final IndexInput indexInput) throws IOException {
-        indexInput.seek(0);
-        for (long left = indexInput.length(); left > 0; --left) {
-            indexInput.readByte();
+        if (indexInput instanceof DirectIOVectorIndexInput) {
+            return;
         }
+        indexInput.seek(0);
+        long left = indexInput.length();
+        if (left <= 0) {
+            return;
+        }
+        final byte[] buffer = new byte[(int) Math.min(READ_BUFFER_SIZE, left)];
+        int sink = 0;
+        while (left > 0) {
+            final int toRead = (int) Math.min(buffer.length, left);
+            indexInput.readBytes(buffer, 0, toRead);
+            sink ^= buffer[0] ^ buffer[toRead - 1];
+            left -= toRead;
+        }
+        warmupSink = sink;
     }
 }

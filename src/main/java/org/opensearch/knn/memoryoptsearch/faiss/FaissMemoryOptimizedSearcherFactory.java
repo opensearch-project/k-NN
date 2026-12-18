@@ -45,7 +45,7 @@ public class FaissMemoryOptimizedSearcherFactory implements VectorSearcherFactor
                 faissIndex.getVectorSimilarityFunction(),
                 flatVectorsReader.getFlatVectorScorer(fieldInfo.name)
             );
-            return new FaissMemoryOptimizedSearcher(indexInput, faissIndex, fieldInfo, vectorScorer);
+            return new FaissMemoryOptimizedSearcher(indexInput, faissIndex, fieldInfo, vectorScorer, directory, fileName);
         } catch (UnsupportedFaissIndexException e) {
             // Clean up input stream.
             try {

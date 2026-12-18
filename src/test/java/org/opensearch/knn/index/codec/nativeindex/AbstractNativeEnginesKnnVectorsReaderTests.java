@@ -18,6 +18,7 @@ import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
 import org.apache.lucene.search.AcceptDocs;
 import org.apache.lucene.search.KnnCollector;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
@@ -37,8 +38,10 @@ import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -62,6 +65,80 @@ public class AbstractNativeEnginesKnnVectorsReaderTests extends KNNTestCase {
         final FloatVectorValues mockValues = mock(FloatVectorValues.class);
         when(fvr.getFloatVectorValues("f")).thenReturn(mockValues);
         assertSame(mockValues, createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr).getFloatVectorValues("f"));
+    }
+
+    @SneakyThrows
+    public void testGetFloatVectorValuesWithAccessHint_delegatesToFlatReader() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        final FloatVectorValues mockValues = mock(FloatVectorValues.class);
+        when(fvr.getFloatVectorValues("f", DataAccessHint.SEQUENTIAL)).thenReturn(mockValues);
+        assertSame(
+            mockValues,
+            createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr).getFloatVectorValues("f", DataAccessHint.SEQUENTIAL)
+        );
+        verify(fvr).getFloatVectorValues("f", DataAccessHint.SEQUENTIAL);
+    }
+
+    @SneakyThrows
+    public void testFinishMerge_delegatesToFlatReader() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr).finishMerge();
+        verify(fvr).finishMerge();
+    }
+
+    public void testLoadMemoryOptimizedSearcher_whenMergeInstance_thenThrowsBeforeLookingUpSupplier() throws IOException {
+        final FieldInfo field = createKnnFieldInfo("field1", KNNEngine.FAISS, 0);
+        final FieldInfos fields = new FieldInfos(new FieldInfo[] { field });
+        try (
+            TestReader search = createReader(fields, Set.of("_0_165_field1.faiss"), mock(FlatVectorsReader.class));
+            TestReader merge = spy(new TestReader(search, mock(FlatVectorsReader.class)))
+        ) {
+            final IllegalStateException exception = expectThrows(
+                IllegalStateException.class,
+                () -> merge.loadMemoryOptimizedSearcherIfRequired(field)
+            );
+            assertEquals("Cannot load a memory-optimized searcher from a merge reader", exception.getMessage());
+            verify(merge, never()).getVectorSearcherSupplier(any());
+        }
+    }
+
+    public void testFinishMerge_whenDelegateFails_thenCloseDoesNotRetryCleanup() throws IOException {
+        final FlatVectorsReader mergeFlat = mock(FlatVectorsReader.class);
+        final IOException failure = new IOException("finish failed");
+        doThrow(failure).when(mergeFlat).finishMerge();
+        try (TestReader search = createReader(new FieldInfos(new FieldInfo[0]), Set.of(), mock(FlatVectorsReader.class))) {
+            final TestReader merge = new TestReader(search, mergeFlat);
+            assertSame(failure, expectThrows(IOException.class, merge::finishMerge));
+            merge.close();
+            verify(mergeFlat).finishMerge();
+            verify(mergeFlat, never()).close();
+        }
+    }
+
+    @SneakyThrows
+    public void testClose_whenMergeInstance_thenDoesNotCloseUnderlyingResources() {
+        final FieldInfo fi = createKnnFieldInfo("field1", KNNEngine.FAISS, 0);
+        KNNEngine mockFaiss = spy(KNNEngine.FAISS);
+        VectorSearcherFactory mockFactory = mock(VectorSearcherFactory.class);
+        VectorSearcher mockSearcher = mock(VectorSearcher.class);
+        when(mockFaiss.getVectorSearcherFactory()).thenReturn(mockFactory);
+        when(mockFactory.createVectorSearcher(any(), anyString(), any(), any(), any())).thenReturn(mockSearcher);
+        final FlatVectorsReader origFvr = mock(FlatVectorsReader.class);
+        final FlatVectorsReader mergeFvr = mock(FlatVectorsReader.class);
+
+        try (MockedStatic<KNNEngine> ms = mockStatic(KNNEngine.class)) {
+            ms.when(() -> KNNEngine.getEngine(any())).thenReturn(mockFaiss);
+            ms.when(KNNEngine::getEnginesThatCreateCustomSegmentFiles).thenReturn(ImmutableSet.of(mockFaiss));
+            final TestReader orig = createReader(new FieldInfos(new FieldInfo[] { fi }), Set.of("_0_165_field1.faiss"), origFvr);
+            orig.loadMemoryOptimizedSearcherIfRequired(fi);
+            final TestReader mergeCopy = new TestReader(orig, mergeFvr);
+
+            mergeCopy.close();
+
+            verify(mergeFvr, never()).close();
+            verify(origFvr, never()).close();
+            verify(mockSearcher, never()).close();
+        }
     }
 
     // --- getVectorSearcherSupplier ---
@@ -247,6 +324,10 @@ public class AbstractNativeEnginesKnnVectorsReaderTests extends KNNTestCase {
             super(state, fvr);
         }
 
+        TestReader(TestReader orig, FlatVectorsReader fvr) {
+            super(orig, fvr);
+        }
+
         @Override
         public void search(String field, float[] target, KnnCollector knnCollector, AcceptDocs acceptDocs) {}
 
@@ -256,11 +337,6 @@ public class AbstractNativeEnginesKnnVectorsReaderTests extends KNNTestCase {
         @Override
         public ByteVectorValues getByteVectorValues(String field) {
             return null;
-        }
-
-        @Override
-        public void close() throws IOException {
-            flatVectorsReader.close();
         }
 
         // Expose protected methods for testing

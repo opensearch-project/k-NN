@@ -426,7 +426,7 @@ public class FaissMemoryOptimizedSearcherTests extends KNNTestCase {
     }
 
     @SneakyThrows
-    public void testWarmUp_byteVectorEncoding_warmsUpByteValues() {
+    public void testWarmUp_readsGraphAndEmbeddedVectorsInOnePass() {
         FieldInfo fieldInfo = mock(FieldInfo.class);
         Mockito.when(fieldInfo.getAttribute(KNNConstants.SPACE_TYPE)).thenReturn(SpaceType.L2.getValue());
 
@@ -435,13 +435,10 @@ public class FaissMemoryOptimizedSearcherTests extends KNNTestCase {
         Mockito.when(faissIndex.getFaissHnsw()).thenReturn(mock(FaissHNSW.class));
         Mockito.when(faissIndex.getVectorEncoding()).thenReturn(VectorEncoding.BYTE);
 
-        ByteVectorValues mockByteValues = mock(ByteVectorValues.class);
-        when(mockByteValues.size()).thenReturn(3);
-        Mockito.when(faissIndex.getByteValues(any())).thenReturn(mockByteValues);
-
         IndexInput mockIndexInput = mock(IndexInput.class);
-        when(mockIndexInput.clone()).thenReturn(mockIndexInput);
-        when(mockIndexInput.length()).thenReturn(0L);
+        IndexInput warmup = mock(IndexInput.class);
+        when(mockIndexInput.clone()).thenReturn(warmup);
+        when(warmup.length()).thenReturn(8192L);
 
         final FaissMemoryOptimizedSearcher searcher = new FaissMemoryOptimizedSearcher(
             mockIndexInput,
@@ -452,10 +449,10 @@ public class FaissMemoryOptimizedSearcherTests extends KNNTestCase {
 
         searcher.warmUp();
 
-        // Verify byte vector values were warmed up (readAll iterates through all values)
-        for (int i = 0; i < 3; i++) {
-            Mockito.verify(mockByteValues).vectorValue(i);
-        }
+        verify(warmup).seek(0);
+        verify(warmup).readBytes(any(byte[].class), Mockito.eq(0), Mockito.eq(8192));
+        verify(faissIndex, Mockito.never()).getByteValues(any());
+        verify(mockIndexInput, Mockito.never()).close();
     }
 
     @SneakyThrows
