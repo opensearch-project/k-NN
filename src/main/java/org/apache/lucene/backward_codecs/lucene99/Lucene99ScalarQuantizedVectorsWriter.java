@@ -22,6 +22,7 @@
 
 package org.apache.lucene.backward_codecs.lucene99;
 
+import com.google.common.annotations.VisibleForTesting;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -80,10 +81,12 @@ public final class Lucene99ScalarQuantizedVectorsWriter extends FlatVectorsWrite
 
     /**
      * Calculates the default confidence interval based on vector dimension.
-     * This is a copy of the method from Lucene99ScalarQuantizedVectorsFormat to avoid access issues.
+     * This is a copy of the method from Lucene99ScalarQuantizedVectorsFormat to avoid access issues,
+     * and must return the same value: {@code max(0.9, 1 - 1 / (dimension + 1))}.
      */
-    private static float calculateDefaultConfidenceInterval(int dimension) {
-        return (float) Math.max(0.9f, 1f - (Math.log(dimension) / Math.log(2)) / 100f);
+    @VisibleForTesting
+    static float calculateDefaultConfidenceInterval(int dimension) {
+        return Math.max(0.9f, 1f - (1f / (dimension + 1)));
     }
 
     // Used for determining when merged quantiles shifted too far from individual segment quantiles.
