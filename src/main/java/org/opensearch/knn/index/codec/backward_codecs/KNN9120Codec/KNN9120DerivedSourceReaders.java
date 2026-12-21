@@ -6,7 +6,6 @@
 package org.opensearch.knn.index.codec.backward_codecs.KNN9120Codec;
 
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 import org.apache.lucene.codecs.DocValuesProducer;
 import org.apache.lucene.codecs.FieldsProducer;
 import org.apache.lucene.codecs.KnnVectorsReader;
@@ -17,15 +16,18 @@ import org.opensearch.common.Nullable;
 
 import java.io.Closeable;
 import java.io.IOException;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Class holds the readers necessary to implement derived source. Important to note that if a segment does not have
  * any of these fields, the values will be null. Caller needs to check if these are null before using.
+ *
+ * <p><b>Lifecycle:</b> mirrors {@link org.opensearch.knn.index.codec.derivedsource.DerivedSourceReaders}. The owning
+ * instance (created via the public constructor) is responsible for closing the underlying readers. Cloned instances
+ * (via {@link #clone()}) are non-owning: their {@link #close()} is a no-op, so only the original instance drives
+ * resource cleanup. Calling {@link #clone()} on a closed owning instance throws {@link AlreadyClosedException}.
  */
-@RequiredArgsConstructor
 @Getter
-public class KNN9120DerivedSourceReaders implements Closeable {
+public final class KNN9120DerivedSourceReaders implements Cloneable, Closeable {
     @Nullable
     private final KnnVectorsReader knnVectorsReader;
     @Nullable
@@ -34,49 +36,73 @@ public class KNN9120DerivedSourceReaders implements Closeable {
     private final FieldsProducer fieldsProducer;
     @Nullable
     private final NormsProducer normsProducer;
-
-    // Copied from lucene (https://github.com/apache/lucene/blob/main/lucene/core/src/java/org/apache/lucene/index/SegmentCoreReaders.java):
-    // We need to reference count these readers because they may be shared amongst different instances.
-    // "Counts how many other readers share the core objects
-    // (freqStream, proxStream, tis, etc.) of this reader;
-    // when coreRef drops to 0, these core objects may be
-    // closed. A given instance of SegmentReader may be
-    // closed, even though it shares core objects with other
-    // SegmentReaders":
-    private final AtomicInteger ref = new AtomicInteger(1);
+    private final Closeable onClose;
+    private boolean closed;
 
     /**
-     * This method is used to clone the KNN9120DerivedSourceReaders object.
-     * This is used when the object is passed to multiple threads.
-     *
-     * @return KNN9120DerivedSourceReaders object
+     * Creates an owning instance. Closing this instance will close all underlying readers.
      */
-    public KNN9120DerivedSourceReaders cloneWithMerge() {
-        // For cloning, we dont need to reference count. In Lucene, the merging will actually not close any of the
-        // readers, so it should only be handled by the original code. See
-        // https://github.com/apache/lucene/blob/main/lucene/core/src/java/org/apache/lucene/index/IndexWriter.java#L3372
-        // for more details
-        return this;
+    public KNN9120DerivedSourceReaders(
+        KnnVectorsReader knnVectorsReader,
+        DocValuesProducer docValuesProducer,
+        FieldsProducer fieldsProducer,
+        NormsProducer normsProducer
+    ) {
+        this(
+            knnVectorsReader,
+            docValuesProducer,
+            fieldsProducer,
+            normsProducer,
+            () -> IOUtils.close(knnVectorsReader, docValuesProducer, fieldsProducer, normsProducer)
+        );
     }
 
+    private KNN9120DerivedSourceReaders(
+        KnnVectorsReader knnVectorsReader,
+        DocValuesProducer docValuesProducer,
+        FieldsProducer fieldsProducer,
+        NormsProducer normsProducer,
+        Closeable onClose
+    ) {
+        this.knnVectorsReader = knnVectorsReader;
+        this.docValuesProducer = docValuesProducer;
+        this.fieldsProducer = fieldsProducer;
+        this.normsProducer = normsProducer;
+        this.onClose = onClose;
+    }
+
+    /**
+     * Returns a non-owning shallow clone sharing the same underlying readers. The cloned instance's
+     * {@link #close()} is a no-op, so closing a clone - which OpenSearch does for the reader it caches on a
+     * scroll context, and Lucene does not do for merge instances
+     * (see <a href="https://github.com/apache/lucene/blob/main/lucene/core/src/java/org/apache/lucene/index/IndexWriter.java#L3372">IndexWriter</a>) -
+     * leaves the segment's shared readers open.
+     *
+     * @return a non-owning {@code KNN9120DerivedSourceReaders} sharing the same underlying readers.
+     */
+    @Override
+    public KNN9120DerivedSourceReaders clone() {
+        ensureOpen();
+        return new KNN9120DerivedSourceReaders(knnVectorsReader, docValuesProducer, fieldsProducer, normsProducer, () -> {});
+    }
+
+    /**
+     * Closes the underlying readers if this is an owning instance. No-op for cloned instances.
+     */
     @Override
     public void close() throws IOException {
-        decRef();
-    }
-
-    private void incRef() {
-        int count;
-        while ((count = ref.get()) > 0) {
-            if (ref.compareAndSet(count, count + 1)) {
-                return;
-            }
+        if (!closed) {
+            onClose.close();
+            closed = true;
         }
-        throw new AlreadyClosedException("DerivedSourceReaders is already closed");
     }
 
-    private void decRef() throws IOException {
-        if (ref.decrementAndGet() == 0) {
-            IOUtils.close(knnVectorsReader, docValuesProducer, fieldsProducer, normsProducer);
+    /**
+     * Throws {@link AlreadyClosedException} if this instance has been closed.
+     */
+    private void ensureOpen() {
+        if (closed) {
+            throw new AlreadyClosedException("DerivedSourceReaders is already closed");
         }
     }
 }
