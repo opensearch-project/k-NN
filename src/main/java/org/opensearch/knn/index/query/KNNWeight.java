@@ -8,6 +8,7 @@ package org.opensearch.knn.index.query;
 import java.util.Locale;
 
 import com.google.common.annotations.VisibleForTesting;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.index.FieldInfo;
@@ -93,12 +94,16 @@ public abstract class KNNWeight extends Weight {
 
     protected final QuantizationService quantizationService;
     private final KnnExplanation knnExplanation;
+    /**
+     * The search's {@link QueryTimeout} (task cancellation or request timeout), or null when the search has none.
+     * Exact search stops once it fires, and a timed-out approximate search keeps its partial results instead of
+     * falling back to exact search.
+     */
+    @Getter(AccessLevel.PROTECTED)
+    @Nullable
+    private final QueryTimeout queryTimeout;
 
-    public KNNWeight(KNNQuery query, float boost) {
-        this(query, boost, null);
-    }
-
-    public KNNWeight(KNNQuery query, float boost, Weight filterWeight) {
+    public KNNWeight(KNNQuery query, float boost, Weight filterWeight, @Nullable QueryTimeout queryTimeout) {
         super(query);
         assert query != null : "query must not be null";
         this.knnQuery = query;
@@ -107,6 +112,7 @@ public abstract class KNNWeight extends Weight {
         this.exactSearcher = DEFAULT_EXACT_SEARCHER;
         this.quantizationService = QuantizationService.getInstance();
         this.knnExplanation = new KnnExplanation();
+        this.queryTimeout = queryTimeout;
     }
 
     public static void initialize(ModelDao modelDao) {
@@ -386,6 +392,20 @@ public abstract class KNNWeight extends Weight {
                 filterCardinality,
                 result,
                 PerLeafResult.SearchMode.EXACT_SEARCH
+            );
+        }
+
+        // The native search cannot be interrupted once it starts, so a search whose deadline already passed (for
+        // example on an earlier segment) skips it, the way Lucene's HNSW searcher stops before visiting its first
+        // node when the timeout has fired. Like Lucene's collector, the empty result reports its hits as a lower
+        // bound rather than an exact count.
+        if (isQueryTimedOut()) {
+            final TopDocs timedOut = new TopDocs(new TotalHits(0, TotalHits.Relation.GREATER_THAN_OR_EQUAL_TO), new ScoreDoc[0]);
+            return new PerLeafResult(
+                filterWeight == null ? null : filterBitSet,
+                filterCardinality,
+                timedOut,
+                PerLeafResult.SearchMode.APPROXIMATE_SEARCH
             );
         }
 
@@ -784,17 +804,7 @@ public abstract class KNNWeight extends Weight {
         return false;
     }
 
-    /**
-     * The search's {@link QueryTimeout} (task cancellation or request timeout), or null when this weight doesn't honor
-     * it. Weights that honor timeouts override this.
-     */
-    @Nullable
-    protected QueryTimeout getQueryTimeout() {
-        return null;
-    }
-
     private boolean isQueryTimedOut() {
-        final QueryTimeout queryTimeout = getQueryTimeout();
         return queryTimeout != null && queryTimeout.shouldExit();
     }
 
