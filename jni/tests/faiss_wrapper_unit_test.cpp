@@ -194,9 +194,11 @@ namespace query_index_test {
             methodParams[knn_jni::EF_SEARCH] = reinterpret_cast<jobject>(&efSearch);
         }
 
+        // parentId has to outlive the QueryIndex call: the mock hands its storage straight to the code under test,
+        // and ReleaseIntArrayElements is a no-op, so a heap buffer handed over here is never reclaimed. See #1777.
+        std::vector<int> parentId;
         std::vector<int> *parentIdPtr = nullptr;
         if (input.parentIdsPresent) {
-            std::vector<int> parentId;
             parentId.reserve(2);
             parentId.push_back(1);
             parentId.push_back(2);
@@ -210,15 +212,15 @@ namespace query_index_test {
             EXPECT_CALL(mockJNIUtil,
                         GetIntArrayElements(
                             jniEnv, reinterpret_cast<jintArray>(parentIdPtr), nullptr))
-                    .WillOnce(testing::Return(new int[2]{1, 2}));
+                    .WillOnce(testing::Return(parentId.data()));
         }
 
         // When
-        knn_jni::faiss_wrapper::QueryIndex(
+        test_util::FreeMockQueryResults(knn_jni::faiss_wrapper::QueryIndex(
             &mockJNIUtil, jniEnv,
             reinterpret_cast<jlong>(&id_map_),
             reinterpret_cast<jfloatArray>(&query), input.k, reinterpret_cast<jobject>(&methodParams),
-            reinterpret_cast<jintArray>(parentIdPtr));
+            reinterpret_cast<jintArray>(parentIdPtr)));
 
         // Then
         int actualEfSearch = id_map_.paramsCalled->efSearch;
@@ -254,9 +256,10 @@ namespace query_index_with_filter_test {
         QueryIndexInput const &input = GetParam();
         float query[] = {1.2, 2.3, 3.4};
 
+        // See the note on parentId in query_index_test above.
+        std::vector<int> parentId;
         std::vector<int> *parentIdPtr = nullptr;
         if (input.parentIdsPresent) {
-            std::vector<int> parentId;
             parentId.reserve(2);
             parentId.push_back(1);
             parentId.push_back(2);
@@ -270,7 +273,7 @@ namespace query_index_with_filter_test {
             EXPECT_CALL(mockJNIUtil,
                         GetIntArrayElements(
                             jniEnv, reinterpret_cast<jintArray>(parentIdPtr), nullptr))
-                    .WillOnce(testing::Return(new int[2]{1, 2}));
+                    .WillOnce(testing::Return(parentId.data()));
         }
 
         std::vector<long> *filterptr = nullptr;
@@ -291,13 +294,13 @@ namespace query_index_with_filter_test {
         }
 
         // When
-        knn_jni::faiss_wrapper::QueryIndex_WithFilter(
+        test_util::FreeMockQueryResults(knn_jni::faiss_wrapper::QueryIndex_WithFilter(
             &mockJNIUtil, jniEnv,
             reinterpret_cast<jlong>(&id_map_),
             reinterpret_cast<jfloatArray>(&query), input.k, reinterpret_cast<jobject>(&methodParams),
             reinterpret_cast<jlongArray>(filterptr),
             input.filterIdType,
-            reinterpret_cast<jintArray>(parentIdPtr));
+            reinterpret_cast<jintArray>(parentIdPtr)));
 
         // Then
         int actualEfSearch = id_map_.paramsCalled->efSearch;
@@ -354,9 +357,10 @@ namespace range_search_test {
             methodParams[knn_jni::EF_SEARCH] = reinterpret_cast<jobject>(&efSearch);
         }
 
+        // See the note on parentId in query_index_test above.
+        std::vector<int> parentId;
         std::vector<int> *parentIdPtr = nullptr;
         if (input.parentIdsPresent) {
-            std::vector<int> parentId;
             parentId.reserve(2);
             parentId.push_back(1);
             parentId.push_back(2);
@@ -370,7 +374,7 @@ namespace range_search_test {
             EXPECT_CALL(mockJNIUtil,
                         GetIntArrayElements(
                             jniEnv, reinterpret_cast<jintArray>(parentIdPtr), nullptr))
-                    .WillOnce(testing::Return(new int[2]{1, 2}));
+                    .WillOnce(testing::Return(parentId.data()));
         }
 
         std::vector<long> filter;
@@ -384,14 +388,14 @@ namespace range_search_test {
         }
 
         // When
-        knn_jni::faiss_wrapper::RangeSearchWithFilter(
+        test_util::FreeMockQueryResults(knn_jni::faiss_wrapper::RangeSearchWithFilter(
             &mockJNIUtil, jniEnv,
             reinterpret_cast<jlong>(&id_map_),
             reinterpret_cast<jfloatArray>(&query), radius, reinterpret_cast<jobject>(&methodParams),
             maxResultWindow,
             reinterpret_cast<jlongArray>(filterptr),
             input.filterIdType,
-            reinterpret_cast<jintArray>(parentIdPtr));
+            reinterpret_cast<jintArray>(parentIdPtr)));
 
         // Then
         int actualEfSearch = id_map_.paramsCalled->efSearch;
@@ -455,13 +459,13 @@ namespace query_index_with_filter_test_ivf {
         }
 
         // When
-        knn_jni::faiss_wrapper::QueryIndex_WithFilter(
+        test_util::FreeMockQueryResults(knn_jni::faiss_wrapper::QueryIndex_WithFilter(
             &mockJNIUtil, jniEnv,
             reinterpret_cast<jlong>(&ivf_id_map_),
             reinterpret_cast<jfloatArray>(&query), input.k, reinterpret_cast<jobject>(&methodParams),
             reinterpret_cast<jlongArray>(filterptr),
             input.filterIdType,
-            nullptr);
+            nullptr));
 
         //Then
         int actualEfSearch = ivf_id_map_.paramsCalled->nprobe;
