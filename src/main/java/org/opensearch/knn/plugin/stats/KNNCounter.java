@@ -26,7 +26,11 @@ public enum KNNCounter {
     MIN_SCORE_QUERY_REQUESTS("min_score_query_requests"),
     MIN_SCORE_QUERY_WITH_FILTER_REQUESTS("min_score_query_with_filter_requests"),
     MAX_DISTANCE_QUERY_REQUESTS("max_distance_query_requests"),
-    MAX_DISTANCE_QUERY_WITH_FILTER_REQUESTS("max_distance_query_with_filter_requests");
+    MAX_DISTANCE_QUERY_WITH_FILTER_REQUESTS("max_distance_query_with_filter_requests"),
+    PRE_ANN_EXACT_SEARCH_REQUESTS("pre_ann_exact_search_requests"),
+    POST_ANN_EXACT_SEARCH_REQUESTS("post_ann_exact_search_requests"),
+    ANN_DISTANCE_COMPUTATIONS("ann_distance_computations"),
+    EXACT_DISTANCE_COMPUTATIONS("exact_distance_computations");
 
     private String name;
     private AtomicLong count;
@@ -64,6 +68,15 @@ public enum KNNCounter {
      */
     public void increment() {
         count.getAndIncrement();
+    }
+
+    /**
+     * Add to the value of a counter
+     *
+     * @param delta amount to add
+     */
+    public void add(long delta) {
+        count.addAndGet(delta);
     }
 
     /**

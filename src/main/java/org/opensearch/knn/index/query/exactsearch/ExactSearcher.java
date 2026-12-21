@@ -33,6 +33,7 @@ import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.query.SegmentLevelQuantizationInfo;
 import org.opensearch.knn.index.query.SegmentLevelQuantizationUtil;
 import org.opensearch.knn.index.engine.KNNEngine;
+import org.opensearch.knn.plugin.stats.KNNCounter;
 import org.opensearch.knn.index.query.scorers.VectorScorerMode;
 import org.opensearch.knn.index.query.scorers.VectorScorers;
 import org.opensearch.knn.index.vectorvalues.KNNVectorValues;
@@ -267,8 +268,13 @@ public class ExactSearcher {
     private TopDocs scoreAllDocs(final Scorer scorer) throws IOException {
         final List<ScoreDoc> scoreDocList = new ArrayList<>();
         final DocIdSetIterator scorerIterator = scorer.iterator();
-        for (int docId = scorerIterator.nextDoc(); docId != DocIdSetIterator.NO_MORE_DOCS; docId = scorerIterator.nextDoc()) {
-            scoreDocList.add(new ScoreDoc(docId, scorer.score()));
+        try {
+            for (int docId = scorerIterator.nextDoc(); docId != DocIdSetIterator.NO_MORE_DOCS; docId = scorerIterator.nextDoc()) {
+                scoreDocList.add(new ScoreDoc(docId, scorer.score()));
+            }
+        } finally {
+            // Account for work already done when the scan aborts part way, e.g. on query timeout.
+            KNNCounter.EXACT_DISTANCE_COMPUTATIONS.add(scoreDocList.size());
         }
 
         scoreDocList.sort(Comparator.comparing(scoreDoc -> scoreDoc.score, Comparator.reverseOrder()));
@@ -285,18 +291,25 @@ public class ExactSearcher {
         ScoreDoc topDoc = queue.top();
         DocIdSetIterator iter = scorer.iterator();
         int collectedCount = 0;
+        long scoredCount = 0;
 
-        for (int doc = iter.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = iter.nextDoc()) {
-            float score = scorer.score();
-            if (score > topDoc.score) {
-                topDoc.score = score;
-                topDoc.doc = doc;
-                topDoc = queue.updateTop();
-                collectedCount++;
-                if (updateMinCompetitiveScore && collectedCount >= heapSize) {
-                    scorer.setMinCompetitiveScore(topDoc.score);
+        try {
+            for (int doc = iter.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = iter.nextDoc()) {
+                float score = scorer.score();
+                scoredCount++;
+                if (score > topDoc.score) {
+                    topDoc.score = score;
+                    topDoc.doc = doc;
+                    topDoc = queue.updateTop();
+                    collectedCount++;
+                    if (updateMinCompetitiveScore && collectedCount >= heapSize) {
+                        scorer.setMinCompetitiveScore(topDoc.score);
+                    }
                 }
             }
+        } finally {
+            // Account for work already done when the scan aborts part way, e.g. on query timeout.
+            KNNCounter.EXACT_DISTANCE_COMPUTATIONS.add(scoredCount);
         }
 
         return collectTopDocs(queue);

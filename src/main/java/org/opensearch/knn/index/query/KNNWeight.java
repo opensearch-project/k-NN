@@ -380,6 +380,7 @@ public abstract class KNNWeight extends Weight {
          * This improves the recall.
          */
         if (isFilteredExactSearchPreferred(filterCardinality)) {
+            KNNCounter.PRE_ANN_EXACT_SEARCH_REQUESTS.increment();
             final TopDocs result = doExactSearch(context, new BitSetIterator(filterBitSet, filterCardinality), filterCardinality, k);
             return new PerLeafResult(
                 filterWeight == null ? null : filterBitSet,
@@ -415,6 +416,7 @@ public abstract class KNNWeight extends Weight {
         // This is required if there are no native engine files or if approximate search returned
         // results less than K, though we have more than k filtered docs
         if (isExactSearchRequire(context, filterCardinality, annSearchBudgetExhausted, annResultsCount)) {
+            KNNCounter.POST_ANN_EXACT_SEARCH_REQUESTS.increment();
             final BitSetIterator docs = filterWeight != null ? new BitSetIterator(filterBitSet, filterCardinality) : null;
             final TopDocs result = doExactSearch(context, docs, filterCardinality, k);
             return new PerLeafResult(

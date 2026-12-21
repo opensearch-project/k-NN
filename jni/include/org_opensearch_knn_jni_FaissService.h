@@ -230,6 +230,14 @@ JNIEXPORT void JNICALL Java_org_opensearch_knn_jni_FaissService_initLibrary
 
 /*
  * Class:     org_opensearch_knn_jni_FaissService
+ * Method:    getHnswDistanceComputations
+ * Signature: ()J
+ */
+JNIEXPORT jlong JNICALL Java_org_opensearch_knn_jni_FaissService_getHnswDistanceComputations
+  (JNIEnv *, jclass);
+
+/*
+ * Class:     org_opensearch_knn_jni_FaissService
  * Method:    trainIndex
  * Signature: (Ljava/util/Map;IJ)[B
  */

@@ -12,6 +12,7 @@ import org.opensearch.knn.index.engine.KNNEngine;
 import org.opensearch.knn.index.memory.NativeMemoryCacheManager;
 import org.opensearch.knn.indices.ModelCache;
 import org.opensearch.knn.indices.ModelDao;
+import org.opensearch.knn.jni.JNIService;
 import org.opensearch.knn.plugin.stats.suppliers.EventOccurredWithinThresholdSupplier;
 import org.opensearch.knn.plugin.stats.suppliers.KNNCircuitBreakerSupplier;
 import org.opensearch.knn.plugin.stats.suppliers.KNNCounterSupplier;
@@ -142,6 +143,24 @@ public class KNNStats {
             .put(StatNames.GRAPH_QUERY_REQUESTS.getName(), createNodeStat(new KNNCounterSupplier(KNNCounter.GRAPH_QUERY_REQUESTS)))
             .put(StatNames.GRAPH_INDEX_ERRORS.getName(), createNodeStat(new KNNCounterSupplier(KNNCounter.GRAPH_INDEX_ERRORS)))
             .put(StatNames.GRAPH_INDEX_REQUESTS.getName(), createNodeStat(new KNNCounterSupplier(KNNCounter.GRAPH_INDEX_REQUESTS)))
+            .put(
+                StatNames.PRE_ANN_EXACT_SEARCH_REQUESTS.getName(),
+                createNodeStat(new KNNCounterSupplier(KNNCounter.PRE_ANN_EXACT_SEARCH_REQUESTS))
+            )
+            .put(
+                StatNames.POST_ANN_EXACT_SEARCH_REQUESTS.getName(),
+                createNodeStat(new KNNCounterSupplier(KNNCounter.POST_ANN_EXACT_SEARCH_REQUESTS))
+            )
+            // Graph traversal is counted in Java for the memory-optimized and Lucene paths, and inside Faiss
+            // itself for the native path, so both sources are summed to report a single unit.
+            .put(
+                StatNames.ANN_DISTANCE_COMPUTATIONS.getName(),
+                createNodeStat(() -> KNNCounter.ANN_DISTANCE_COMPUTATIONS.getCount() + JNIService.getFaissHnswDistanceComputations())
+            )
+            .put(
+                StatNames.EXACT_DISTANCE_COMPUTATIONS.getName(),
+                createNodeStat(new KNNCounterSupplier(KNNCounter.EXACT_DISTANCE_COMPUTATIONS))
+            )
             .put(StatNames.CIRCUIT_BREAKER_TRIGGERED.getName(), createClusterStat(new KNNCircuitBreakerSupplier()));
     }
 

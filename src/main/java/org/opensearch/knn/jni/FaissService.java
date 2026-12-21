@@ -377,6 +377,17 @@ class FaissService {
     public static native void initLibrary();
 
     /**
+     * Cumulative number of distance computations performed by Faiss HNSW graph traversal on this node.
+     * <p>
+     * Faiss accumulates these into the process-wide {@code faiss::hnsw_stats}, so the value is a monotonic
+     * node-level total across all HNSW searches, not a per-query figure. Non-HNSW index types do not
+     * contribute to it.
+     *
+     * @return cumulative distance computations
+     */
+    public static native long getHnswDistanceComputations();
+
+    /**
      * Train an empty index
      *
      * @param indexParameters     parameters used to build index

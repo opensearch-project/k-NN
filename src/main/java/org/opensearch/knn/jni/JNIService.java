@@ -33,6 +33,19 @@ import java.util.Objects;
 public class JNIService {
 
     /**
+     * Cumulative number of distance computations performed by Faiss HNSW graph traversal on this node, or 0
+     * when the Faiss library has not been loaded.
+     *
+     * @return cumulative distance computations
+     */
+    public static long getFaissHnswDistanceComputations() {
+        if (Boolean.TRUE.equals(KNNEngine.FAISS.isInitialized()) == false) {
+            return 0;
+        }
+        return FaissService.getHnswDistanceComputations();
+    }
+
+    /**
      * Initialize an index for the native library. Takes in numDocs to
      * allocate the correct amount of memory.
      *
