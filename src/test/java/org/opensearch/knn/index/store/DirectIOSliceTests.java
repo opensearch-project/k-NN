@@ -10,7 +10,10 @@ import org.apache.lucene.codecs.lucene95.HasIndexSlice;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.SegmentReader;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IndexInput;
+import org.apache.lucene.store.IOContext;
+import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.store.MemorySegmentAccessInput;
 import org.opensearch.action.admin.indices.forcemerge.ForceMergeRequest;
 import org.opensearch.action.bulk.BulkRequest;
@@ -60,7 +63,7 @@ public class DirectIOSliceTests extends KNNSingleNodeTestCase {
             "a faiss .vec over the floor in a non-compound segment of an index that is on must be read with O_DIRECT",
             readsWithDirectIO(indexService, FIELD)
         );
-        assertMergeInstanceUsesSequentialDirectIO(indexService, FIELD);
+        assertMergeInstanceUsesSequentialMmap(indexService, FIELD);
     }
 
     public void testAnIndexThatIsOffGivesTheOriginalInputsSlice() throws Exception {
@@ -163,23 +166,30 @@ public class DirectIOSliceTests extends KNNSingleNodeTestCase {
         throw new AssertionError("no leaf of this index has the field " + field);
     }
 
-    private void assertMergeInstanceUsesSequentialDirectIO(final IndexService indexService, final String field) throws IOException {
+    private void assertMergeInstanceUsesSequentialMmap(final IndexService indexService, final String field) throws IOException {
         final IndexShard shard = indexService.iterator().next();
         try (Engine.Searcher searcher = shard.acquireSearcher("direct-io-merge-slice-test")) {
             final SegmentReader segmentReader = Lucene.segmentReader(searcher.getIndexReader().leaves().get(0).reader());
             final KnnVectorsReader searchReader = segmentReader.getVectorReader();
             final IndexInput searchSlice = ((HasIndexSlice) searchReader.getFloatVectorValues(field)).getSlice();
             assertTrue(searchSlice instanceof DirectIOVectorIndexInput);
-            assertFalse("search reader must use the random Direct I/O buffer", ((DirectIOVectorIndexInput) searchSlice).isSequential());
 
             final KnnVectorsReader mergeReader = searchReader.getMergeInstance();
             try {
                 final IndexInput mergeSlice = ((HasIndexSlice) mergeReader.getFloatVectorValues(field)).getSlice();
-                assertTrue(mergeSlice instanceof DirectIOVectorIndexInput);
-                assertTrue(
-                    "merge reader must reopen with the sequential Direct I/O buffer",
-                    ((DirectIOVectorIndexInput) mergeSlice).isSequential()
-                );
+                assertTrue("merge reader must use mmap", mergeSlice instanceof MemorySegmentAccessInput);
+                if (MMapDirectory.supportsMadvise()) {
+                    assertFalse(
+                        "merge slice must be advised for sequential reads",
+                        mergeSlice.isEfficientFor(IOContext.DEFAULT.withHints(DataAccessHint.RANDOM))
+                    );
+                }
+                final IndexInput sequentialSearchSlice = ((HasIndexSlice) searchReader.getFloatVectorValues(
+                    field,
+                    DataAccessHint.SEQUENTIAL
+                )).getSlice();
+                assertTrue("sequential search must not borrow the merge input", sequentialSearchSlice instanceof DirectIOVectorIndexInput);
+                assertTrue(((HasIndexSlice) searchReader.getFloatVectorValues(field)).getSlice() instanceof DirectIOVectorIndexInput);
             } finally {
                 mergeReader.finishMerge();
             }

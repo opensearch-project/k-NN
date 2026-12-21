@@ -553,10 +553,6 @@ public final class DirectIOVectorIndexInput extends IndexInput {
         return Optional.empty();
     }
 
-    boolean isSequential() {
-        return sequential;
-    }
-
     @Override
     public void close() throws IOException {
         closed = true;

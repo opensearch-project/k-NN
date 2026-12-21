@@ -310,6 +310,34 @@ public class KNNDirectIODirectoryTests extends KNNTestCase {
         }
     }
 
+    public void testSharedReaderOpenedForMergeCanStillUseDirectIOForSearch() throws IOException {
+        DirectIOTestUtils.assumeDirectIOSupported();
+        final IndexSettings indexSettings = DirectIOTestUtils.registerIndex(INDEX_UUID, true);
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath)) {
+            DirectIOTestUtils.writeCodecFile(in, VEC_NAME, (int) KNNDirectIODirectory.MIN_FILE_SIZE_BYTES + 1);
+            final IOContext sharedReaderContext = IOContext.merge().withHints(DataAccessHint.RANDOM);
+            final IOContext mergeContext = IOContext.merge().withHints(DataAccessHint.SEQUENTIAL);
+            final SegmentReadState state = new SegmentReadState(in, segmentInfo(in), FieldInfos.EMPTY, sharedReaderContext, "");
+            final Directory directory = KNNDirectIODirectory.wrap(state).directory;
+            try (
+                IndexInput search = directory.openInput(VEC_NAME, sharedReaderContext);
+                IndexInput merge = directory.openInput(VEC_NAME, mergeContext)
+            ) {
+                assertFalse(search.isEfficientFor(mergeContext));
+                assertFalse(merge.clone() instanceof DirectIOVectorIndexInput);
+                assertTrue(search.clone() instanceof DirectIOVectorIndexInput);
+                DirectIOTestUtils.updateIndex(indexSettings, false);
+                assertFalse(search.clone() instanceof DirectIOVectorIndexInput);
+                assertFalse(merge.clone() instanceof DirectIOVectorIndexInput);
+                DirectIOTestUtils.updateIndex(indexSettings, true);
+                assertTrue(search.slice("search", 0, search.length()) instanceof DirectIOVectorIndexInput);
+                assertFalse(merge.slice("merge", 0, merge.length()) instanceof DirectIOVectorIndexInput);
+            }
+        } finally {
+            DirectIOTestUtils.unregisterIndex(indexSettings);
+        }
+    }
+
     public void testWrapReturnsTheCallersStateForAPathWithNoIndexUuid() throws IOException {
         try (Directory in = new ByteBuffersDirectory()) {
             assertNull("a directory with no path has no index UUID", ShardPathUtil.tryGetIndexUuid(in));

@@ -18,14 +18,13 @@ import java.util.Optional;
 
 /**
  * The input {@link KNNDirectIODirectory} hands out for a flat vector data file that could be read with
- * {@code O_DIRECT}. It forwards every method to the input the original directory opened, and at each slice and each
- * clone it hands out either that input's own slice or clone or a {@link DirectIOVectorIndexInput}, by the index
- * setting, in both directions.
+ * {@code O_DIRECT}. Merge inputs always use the original input. Search inputs return either the original
+ * input's own slice or clone or a {@link DirectIOVectorIndexInput}, according to the index setting.
  *
  * <p>While the index is off every slice and clone is the original input's own object, so the file reads exactly as it
- * does without this delegate and nothing is opened. The first slice, clone or efficiency question taken while the
- * index is on opens the {@code O_DIRECT} channel, runs the content check and keeps the answer for the rest of this
- * input's life.
+ * does without this delegate and nothing is opened. The first eligible slice, clone or efficiency question on a
+ * search input while the index is on opens the {@code O_DIRECT} channel, runs the content check and keeps the
+ * answer for the rest of this input's life.
  *
  * <p>Its own reads always go to the original input: what reads a file input directly rather than through a slice or a
  * clone is the codec header and the footer checksum at reader open.
@@ -37,6 +36,7 @@ public final class SwitchableIndexInput extends IndexInput {
     private final Path path;
     private final long fileLength;
     private final boolean sequentialOpen;
+    private final boolean mergeOpen;
     private final DirectIOFile.ChannelFactory channelFactory;
 
     private boolean initialized;
@@ -50,6 +50,7 @@ public final class SwitchableIndexInput extends IndexInput {
         @NonNull final IndexInput originalInput,
         final long fileLength,
         final boolean sequentialOpen,
+        final boolean mergeOpen,
         @NonNull final DirectIOFile.ChannelFactory channelFactory
     ) {
         super("SwitchableIndexInput(" + name + ")");
@@ -58,6 +59,7 @@ public final class SwitchableIndexInput extends IndexInput {
         this.originalInput = originalInput;
         this.fileLength = fileLength;
         this.sequentialOpen = sequentialOpen;
+        this.mergeOpen = mergeOpen;
         this.channelFactory = channelFactory;
     }
 
@@ -82,7 +84,7 @@ public final class SwitchableIndexInput extends IndexInput {
     private DirectIOFile directIOFileToUse() {
         // The switch is read outside the monitor, so no caller waits on another caller's initialization to learn that
         // the index is off.
-        if (directory.useDirectIO() == false) {
+        if (mergeOpen || directory.useDirectIO() == false) {
             return null;
         }
         synchronized (this) {
@@ -134,7 +136,7 @@ public final class SwitchableIndexInput extends IndexInput {
     public IndexInput slice(final String sliceDescription, final long offset, final long length, final IOContext context)
         throws IOException {
         ensureOpen();
-        final DirectIOFile file = directIOFileToUse();
+        final DirectIOFile file = context.context() == IOContext.Context.MERGE ? null : directIOFileToUse();
         // The original input's own overload, which on an mmap input applies the context's read advice to the slice.
         // Composing the three-argument slice with updateIOContext would not: mmap does not implement it.
         return directIOOrOriginal(
@@ -167,11 +169,13 @@ public final class SwitchableIndexInput extends IndexInput {
         return originalInput.randomAccessSlice(offset, length);
     }
 
-    // A file that is not read with O_DIRECT answers exactly what the original input answers, or Lucene would open the
-    // file a second and a third time for a merge and a sequential search.
+    // An input can be reused only for the same purpose and a compatible access pattern.
     @Override
     public boolean isEfficientFor(final IOContext context) {
         ensureOpen();
+        if (mergeOpen != (context.context() == IOContext.Context.MERGE)) {
+            return false;
+        }
         if (directIOFileToUse() == null) {
             return originalInput.isEfficientFor(context);
         }

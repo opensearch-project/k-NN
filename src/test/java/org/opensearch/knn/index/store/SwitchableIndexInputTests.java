@@ -263,6 +263,48 @@ public class SwitchableIndexInputTests extends KNNTestCase {
         }
     }
 
+    public void testMergeUsesBufferedInputAndDoesNotShareSearchInputs() throws IOException {
+        assumeDirectIO();
+        try (Directory in = DirectIOTestUtils.fsDirectory(shardPath)) {
+            final byte[] expected = DirectIOTestUtils.writeCodecFile(in, VEC_NAME, FILE_PAYLOAD_BYTES);
+            final TestChannels channels = new TestChannels();
+            final KNNDirectIODirectory directory = DirectIOTestUtils.directory(in, on::get, channels);
+            final IOContext mergeContext = IOContext.merge().withHints(DataAccessHint.SEQUENTIAL);
+            final IOContext sequentialSearchContext = IOContext.DEFAULT.withHints(DataAccessHint.SEQUENTIAL);
+            try (
+                IndexInput search = directory.openInput(VEC_NAME, IOContext.DEFAULT);
+                IndexInput sequentialSearch = directory.openInput(VEC_NAME, sequentialSearchContext);
+                IndexInput merge = directory.openInput(VEC_NAME, mergeContext);
+                IndexInput plainMerge = directory.openInput(VEC_NAME, IOContext.merge())
+            ) {
+                for (boolean enabled : new boolean[] { false, true, false }) {
+                    on.set(enabled);
+                    final int readsBeforeMerge = channels.reads();
+                    final int channelsBeforeMerge = channels.channels().size();
+                    assertFalse(search.isEfficientFor(mergeContext));
+                    assertFalse(sequentialSearch.isEfficientFor(mergeContext));
+                    assertTrue(merge.isEfficientFor(mergeContext));
+                    assertTrue(plainMerge.isEfficientFor(mergeContext));
+                    assertFalse(merge.isEfficientFor(sequentialSearchContext));
+                    assertFalse(merge.isEfficientFor(IOContext.DEFAULT));
+                    assertFalse(merge.clone() instanceof DirectIOVectorIndexInput);
+                    assertFalse(plainMerge.clone() instanceof DirectIOVectorIndexInput);
+                    final IndexInput mergeSlice = merge.slice("vectors", 0, merge.length());
+                    assertFalse(mergeSlice instanceof DirectIOVectorIndexInput);
+                    assertFalse(search.slice("merge", 0, search.length(), mergeContext) instanceof DirectIOVectorIndexInput);
+                    final byte[] bytes = new byte[expected.length];
+                    mergeSlice.readBytes(bytes, 0, bytes.length);
+                    assertArrayEquals(expected, bytes);
+                    assertEquals(channelsBeforeMerge, channels.channels().size());
+                    assertEquals(readsBeforeMerge, channels.reads());
+
+                    assertEquals(enabled, search.slice("search", 0, search.length()) instanceof DirectIOVectorIndexInput);
+                    assertEquals(enabled, sequentialSearch.clone() instanceof DirectIOVectorIndexInput);
+                }
+            }
+        }
+    }
+
     public void testRandomAccessSliceIsTheOriginalInputsInBothStates() throws IOException {
         assumeDirectIO();
         try (Directory in = DirectIOTestUtils.fsDirectory(shardPath)) {
