@@ -1247,6 +1247,47 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         );
     }
 
+    // A NaN or infinite float-vector component must be rejected here, the same as it already is for byte and binary
+    // vectors. Left unvalidated it reaches native engine code: neither nmslib's HNSW sort nor Faiss's MinimaxHeap is
+    // NaN-safe, and such a query vector crashes the node.
+    public void testDoToQuery_InvalidNaNFloatVector() {
+        float[] queryVector = { 1.0f, Float.NaN, 3.0f, 4.0f };
+        KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+        Index dummyIndex = new Index("dummy", "dummy");
+        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+        when(mockQueryShardContext.index()).thenReturn(dummyIndex);
+        when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        KNNMethodContext knnMethodContext = mock(KNNMethodContext.class);
+        when(knnMethodContext.getSpaceType()).thenReturn(SpaceType.L2);
+        when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
+        when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+        IllegalArgumentException exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> knnQueryBuilder.doToQuery(mockQueryShardContext)
+        );
+        assertEquals("KNN vector values cannot be NaN", exception.getMessage());
+    }
+
+    public void testDoToQuery_InvalidInfiniteFloatVector() {
+        float[] queryVector = { 1.0f, Float.POSITIVE_INFINITY, 3.0f, 4.0f };
+        KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+        Index dummyIndex = new Index("dummy", "dummy");
+        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+        when(mockQueryShardContext.index()).thenReturn(dummyIndex);
+        when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        KNNMethodContext knnMethodContext = mock(KNNMethodContext.class);
+        when(knnMethodContext.getSpaceType()).thenReturn(SpaceType.L2);
+        when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
+        when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+        IllegalArgumentException exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> knnQueryBuilder.doToQuery(mockQueryShardContext)
+        );
+        assertEquals("KNN vector values cannot be infinity", exception.getMessage());
+    }
+
     public void testSerialization() throws Exception {
         // For k-NN search
         assertSerialization(Version.CURRENT, Optional.empty(), K, null, null, null, null);

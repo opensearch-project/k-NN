@@ -5,16 +5,20 @@
 package org.opensearch.remoteindexbuild.client;
 
 import org.apache.commons.codec.binary.Base64;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.ProtocolException;
 import org.apache.hc.core5.http.io.HttpClientResponseHandler;
+import org.apache.hc.core5.http.message.BasicHeader;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.core.common.settings.SecureString;
 import org.opensearch.remoteindexbuild.model.RemoteBuildRequest;
 import org.opensearch.remoteindexbuild.model.RemoteBuildResponse;
+import org.opensearch.remoteindexbuild.model.RemoteBuildStatusRequest;
 import org.opensearch.test.OpenSearchSingleNodeTestCase;
 
 import java.io.IOException;
@@ -89,5 +93,49 @@ public class RemoteIndexHTTPClientTests extends OpenSearchSingleNodeTestCase {
 
     void clearAuthHeader() {
         RemoteIndexHTTPClient.reloadAuthHeader(null, null);
+    }
+
+    public void testGetBuildStatus_whenThrottled_thenThrowsThrottledExceptionWithRetryAfter() throws IOException {
+        CloseableHttpClient mockHttpClient = mock(CloseableHttpClient.class);
+        RemoteIndexHTTPClient client = new RemoteIndexHTTPClient(MOCK_ENDPOINT, mockHttpClient);
+
+        ClassicHttpResponse throttled = mock(ClassicHttpResponse.class);
+        when(throttled.getCode()).thenReturn(429);
+        when(throttled.getFirstHeader(RemoteIndexThrottledException.RETRY_AFTER_HEADER)).thenReturn(
+            new BasicHeader(RemoteIndexThrottledException.RETRY_AFTER_HEADER, "7")
+        );
+        when(mockHttpClient.execute(any(HttpGet.class), any(HttpClientResponseHandler.class))).thenAnswer(invocation -> {
+            HttpClientResponseHandler<?> handler = invocation.getArgument(1);
+            return handler.handleResponse(throttled);
+        });
+
+        RemoteBuildStatusRequest statusRequest = RemoteBuildStatusRequest.builder().jobId(MOCK_JOB_ID).build();
+        RemoteIndexThrottledException e = assertThrows(RemoteIndexThrottledException.class, () -> client.getBuildStatus(statusRequest));
+        assertEquals(429, e.getStatusCode());
+        assertEquals(Long.valueOf(7000L), e.getRetryAfterMillis());
+    }
+
+    public void testGetBuildStatus_whenServerError_thenThrowsPlainIOException() throws IOException {
+        assertServerErrorIsNotThrottling(500);
+    }
+
+    public void testGetBuildStatus_whenServiceUnavailable_thenThrowsPlainIOException() throws IOException {
+        assertServerErrorIsNotThrottling(503);
+    }
+
+    private void assertServerErrorIsNotThrottling(int statusCode) throws IOException {
+        CloseableHttpClient mockHttpClient = mock(CloseableHttpClient.class);
+        RemoteIndexHTTPClient client = new RemoteIndexHTTPClient(MOCK_ENDPOINT, mockHttpClient);
+
+        ClassicHttpResponse serverError = mock(ClassicHttpResponse.class);
+        when(serverError.getCode()).thenReturn(statusCode);
+        when(mockHttpClient.execute(any(HttpGet.class), any(HttpClientResponseHandler.class))).thenAnswer(invocation -> {
+            HttpClientResponseHandler<?> handler = invocation.getArgument(1);
+            return handler.handleResponse(serverError);
+        });
+
+        RemoteBuildStatusRequest statusRequest = RemoteBuildStatusRequest.builder().jobId(MOCK_JOB_ID).build();
+        IOException e = assertThrows(IOException.class, () -> client.getBuildStatus(statusRequest));
+        assertFalse(e instanceof RemoteIndexThrottledException);
     }
 }

@@ -65,6 +65,7 @@ import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_SEARCH;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_NPROBES;
 import static org.opensearch.knn.common.KNNConstants.MIN_SCORE;
 import static org.opensearch.knn.common.KNNValidationUtil.validateByteVectorValue;
+import static org.opensearch.knn.common.KNNValidationUtil.validateFloatVectorValue;
 import static org.opensearch.knn.index.engine.KNNEngine.FAISS;
 import static org.opensearch.knn.index.engine.validation.ParameterValidator.validateParameters;
 import static org.opensearch.knn.index.query.parser.MethodParametersParser.validateMethodParameters;
@@ -586,6 +587,11 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
                 spaceType.validateVector(byteVector);
                 break;
             default:
+                // Byte and binary vectors are validated above via validateByteVectorValue, which also rejects
+                // NaN/Infinity. Float vectors skipped that check, so a query vector with a NaN or infinite component
+                // reached native engine code unvalidated; neither nmslib's HNSW sort nor Faiss's MinimaxHeap is
+                // NaN-safe, and such a vector crashes the node. Reject it here for every float-vector engine.
+                validateFloatVectorValue(vector);
                 spaceType.validateVector(vector);
         }
 

@@ -7,7 +7,9 @@ package org.opensearch.knn.memoryoptsearch;
 
 import lombok.extern.log4j.Log4j2;
 import org.apache.lucene.store.IndexInput;
+import org.apache.lucene.store.MemorySegmentAccessInput;
 
+import java.io.IOException;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.InaccessibleObjectException;
@@ -46,13 +48,21 @@ public abstract class AbstractMemorySegmentAddressExtractor implements MemorySeg
         return null;
     }
 
-    private long[] doExtractAddressAndSize(IndexInput indexInput, long baseOffset, long requestSize) {
+    private long[] doExtractAddressAndSize(IndexInput indexInput, long baseOffset, long requestSize) throws IOException {
         // We're expecting this to be MemorySegment[]
         final Object objSegments = getMemorySegments(indexInput);
         if (objSegments == null) {
             // It's not MemorySegment[]
             return null;
         }
+
+        // Position p of the input is byte p + sliceOffset counted from the start of segments[0].
+        final long sliceOffset = getSliceOffset(indexInput, objSegments);
+        if (sliceOffset < 0) {
+            log.warn("Can't find where IndexInput={} starts in its mapped memory, falling back to Java", indexInput.getClass().getName());
+            return null;
+        }
+        baseOffset += sliceOffset;
 
         final int numSegments = Array.getLength(objSegments);
         final long[] addressAndSize = new long[2 * numSegments];
@@ -148,5 +158,36 @@ public abstract class AbstractMemorySegmentAddressExtractor implements MemorySeg
         }
 
         return null;
+    }
+
+    /**
+     * Returns where position 0 of {@code indexInput} lies, counted from the start of {@code segments[0]}. It is 0 for a whole
+     * file and for a slice within one chunk, which Lucene trims to the slice. A slice spanning chunks keeps its first chunk
+     * whole, so position 0 lies inside it. Lucene's {@link MemorySegmentAccessInput#segmentSliceOrNull} gives the address of
+     * position 0, and a zero-length request works for an empty input too.
+     *
+     * @return the offset, or -1 when Lucene can't place position 0 in {@code segments[0]}. The caller then falls back to
+     *         Java scoring instead of reading from a wrong address.
+     */
+    private long getSliceOffset(final IndexInput indexInput, final Object segments) throws IOException {
+        final Object start = indexInput instanceof MemorySegmentAccessInput input ? input.segmentSliceOrNull(0, 0) : null;
+        if (start == null) {
+            return -1;
+        }
+        final Object firstSegment = Array.get(segments, 0);
+        return offsetInSegment(
+            getAddressFromMemorySegment(start),
+            getAddressFromMemorySegment(firstSegment),
+            getChunkSizeFromMemorySegment(firstSegment)
+        );
+    }
+
+    /**
+     * Returns how far {@code address} lies into a segment of {@code segmentSize} bytes that starts at {@code segmentAddress},
+     * or -1 when it lies outside. The segment's end counts as inside, since an empty input starts there.
+     */
+    static long offsetInSegment(final long address, final long segmentAddress, final long segmentSize) {
+        final long offset = address - segmentAddress;
+        return offset >= 0 && offset <= segmentSize ? offset : -1;
     }
 }
