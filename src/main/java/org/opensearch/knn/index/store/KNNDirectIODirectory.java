@@ -33,7 +33,7 @@ import static org.opensearch.knn.common.KNNConstants.VECTOR_DATA_EXTENSION;
  * {@link #wrap}, so that the flat vector data of a faiss field can be read with {@code O_DIRECT} instead of through
  * the page cache. It decides and configures, as Lucene's {@code DirectIODirectory} does, while
  * {@link SwitchableIndexInput} chooses per slice and clone, {@link DirectIOFile} opens and checks the channel and
- * {@link DirectIOVectorIndexInput} reads.
+ * {@link DirectIOVectorIndexInput} reads. Inputs opened for merging use the original directory's reads.
  *
  * <p>One of these is made per segment per reader, and closing it closes nothing: the directory below belongs to the
  * reader that built the {@link SegmentReadState}, and each {@link SwitchableIndexInput} closes its own channel.
@@ -133,7 +133,9 @@ public final class KNNDirectIODirectory extends FilterDirectory {
             log.debug("Direct I/O declined for {}: {} bytes is under the floor of {}", name, length, minFileSize);
             return originalInput;
         }
-        return new SwitchableIndexInput(this, name, path, originalInput, length, isSequential(context), channelFactory);
+        // Faiss marks the shared search reader RANDOM, even when Lucene first opens it during a merge.
+        final boolean mergeOpen = context.context() == IOContext.Context.MERGE && context.hints().contains(DataAccessHint.RANDOM) == false;
+        return new SwitchableIndexInput(this, name, path, originalInput, length, isSequential(context), mergeOpen, channelFactory);
     }
 
     // Two blocks for a random reader, which hold any vector up to one block even when it straddles a boundary, and

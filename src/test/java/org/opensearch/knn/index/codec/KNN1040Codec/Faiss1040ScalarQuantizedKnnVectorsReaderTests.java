@@ -14,15 +14,19 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.lucene.codecs.KnnVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
+import org.apache.lucene.codecs.lucene104.Lucene104ScalarQuantizedVectorsReader;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.SegmentInfo;
 import org.apache.lucene.index.SegmentReadState;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
+import org.apache.lucene.util.quantization.QuantizedByteVectorValues;
 import org.mockito.MockedStatic;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.common.KNNConstants;
@@ -34,6 +38,7 @@ import org.opensearch.knn.memoryoptsearch.VectorSearcher;
 import org.opensearch.knn.memoryoptsearch.VectorSearcherFactory;
 
 import java.lang.reflect.Field;
+import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +48,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -176,6 +182,46 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     }
 
     @SneakyThrows
+    public void testGetMergeInstance_whenFlatReaderReturnsNewInstance_thenDelegatesToMergeFlatReader() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        final FlatVectorsReader mergeFvr = mock(FlatVectorsReader.class);
+        final FloatVectorValues expectedValues = mock(FloatVectorValues.class);
+        when(fvr.getMergeInstance()).thenReturn(mergeFvr);
+        when(mergeFvr.getFloatVectorValues("f")).thenReturn(expectedValues);
+
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr);
+        final KnnVectorsReader mergeInstance = reader.getMergeInstance();
+
+        assertNotSame(reader, mergeInstance);
+        assertTrue(mergeInstance instanceof Faiss1040ScalarQuantizedKnnVectorsReader);
+        assertSame(expectedValues, mergeInstance.getFloatVectorValues("f"));
+        mergeInstance.checkIntegrity();
+        mergeInstance.finishMerge();
+        mergeInstance.close();
+
+        verify(mergeFvr).checkIntegrity();
+        verify(mergeFvr).finishMerge();
+        verify(mergeFvr, never()).close();
+        verify(fvr, never()).close();
+    }
+
+    @SneakyThrows
+    public void testGetMergeInstance_whenFlatReaderReturnsSelf_thenBorrowsOnlyFlatReader() {
+        final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
+        when(fvr.getMergeInstance()).thenReturn(fvr);
+
+        final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(new FieldInfos(new FieldInfo[0]), Collections.emptySet(), fvr);
+        final KnnVectorsReader merge = reader.getMergeInstance();
+        assertNotSame(reader, merge);
+        assertSame(fvr, ((Faiss1040ScalarQuantizedKnnVectorsReader) merge).getFlatVectorsReader());
+        merge.finishMerge();
+        verify(fvr).finishMerge();
+        verify(fvr, never()).close();
+        reader.close();
+        verify(fvr).close();
+    }
+
+    @SneakyThrows
     public void testVectorSearcherHolder_initiallyNotSet() {
         final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
             new FieldInfos(new FieldInfo[0]),
@@ -188,7 +234,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     }
 
     @SneakyThrows
-    public void testWarmUp_whenGraphSkippedByThreshold_thenWarmsVeqAndVecWithoutError() {
+    public void testWarmUp_whenGraphSkippedAndFilesGone_thenWarmsOpenVeqAndVecWithoutError() {
         // No native engine (.faiss) file (the approximate threshold skipped the graph). Search is served by
         // exact search over the quantized .veq codes, so warmUp should warm both the .veq codes (via the
         // quantized delegate) and the .vec fp32 floats (via the fp32 delegate), and NOT attempt to load a
@@ -196,15 +242,15 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         final FieldInfo fi = createFieldInfo("field1", KNNEngine.FAISS, 0);
 
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
-        final ScalarQuantizedFloatVectorValues mockVectorValues = mock(ScalarQuantizedFloatVectorValues.class);
+        final var quantized = mock(Lucene104ScalarQuantizedVectorsReader.class);
+        final FlatVectorsReader raw = mock(FlatVectorsReader.class);
         final FloatVectorValues mockFloatDelegate = mock(FloatVectorValues.class);
-        final org.apache.lucene.util.quantization.QuantizedByteVectorValues mockQuantizedDelegate = mock(
-            org.apache.lucene.util.quantization.QuantizedByteVectorValues.class
-        );
-        when(mockVectorValues.size()).thenReturn(3);
-        when(mockVectorValues.getFloatVectorValues()).thenReturn(mockFloatDelegate);
-        when(mockVectorValues.getQuantizedVectorValues()).thenReturn(mockQuantizedDelegate);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        final var mockQuantizedDelegate = mock(QuantizedByteVectorValues.class);
+        when(mockQuantizedDelegate.size()).thenReturn(3);
+        when(quantized.getQuantizedVectorValues("field1")).thenReturn(mockQuantizedDelegate);
+        when(raw.getFloatVectorValues("field1")).thenReturn(mockFloatDelegate);
+        final KNN1040ScalarQuantizedVectorsFormat format = mock(KNN1040ScalarQuantizedVectorsFormat.class);
+        when(format.warmUp(any(), anyString())).thenThrow(new NoSuchFileException("segment removed"));
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);
@@ -229,10 +275,13 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
             final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
                 new FieldInfos(new FieldInfo[] { fi }),
                 Collections.emptySet(),
-                fvr
+                fvr,
+                format,
+                new KNN1040ScalarQuantizedVectorsFormat.Readers(quantized, raw)
             );
 
             reader.warmUp("field1");
+            verify(raw, never()).getFloatVectorValues("field1", DataAccessHint.SEQUENTIAL);
 
             // Both the .veq codes (via the quantized delegate) and the .vec fp32 floats (via the fp32 delegate)
             // must be warmed.
@@ -251,29 +300,33 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
     }
 
     @SneakyThrows
-    public void testWarmUp_whenVectorValuesIsNull_thenReturnsEarly() {
+    public void testWarmUp_whenFilesGoneAndQuantizedValuesMissing_thenReturnsEarly() {
         final FieldInfo fi = createFieldInfo("field1", KNNEngine.FAISS, 0);
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(null);
+        final var quantized = mock(Lucene104ScalarQuantizedVectorsReader.class);
+        final KNN1040ScalarQuantizedVectorsFormat format = mock(KNN1040ScalarQuantizedVectorsFormat.class);
+        when(format.warmUp(any(), anyString())).thenThrow(new NoSuchFileException("segment removed"));
 
         final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
             new FieldInfos(new FieldInfo[] { fi }),
             Collections.emptySet(),
-            fvr
+            fvr,
+            format,
+            new KNN1040ScalarQuantizedVectorsFormat.Readers(quantized, fvr)
         );
 
         // Should not throw — returns early
         reader.warmUp("field1");
-        verify(fvr).getFloatVectorValues("field1");
+        verify(quantized).getQuantizedVectorValues("field1");
+        verify(fvr, never()).getFloatVectorValues("field1");
     }
 
     @SneakyThrows
     public void testWarmUp_whenVectorValuesIsEmpty_thenReturnsEarly() {
         final FieldInfo fi = createFieldInfo("field1", KNNEngine.FAISS, 0);
         final FlatVectorsReader fvr = mock(FlatVectorsReader.class);
-        final ScalarQuantizedFloatVectorValues mockVectorValues = mock(ScalarQuantizedFloatVectorValues.class);
-        when(mockVectorValues.size()).thenReturn(0);
-        when(fvr.getFloatVectorValues("field1")).thenReturn(mockVectorValues);
+        final KNN1040ScalarQuantizedVectorsFormat format = mock(KNN1040ScalarQuantizedVectorsFormat.class);
+        when(format.warmUp(any(), anyString())).thenReturn(false);
 
         final List<LogEvent> logEvents = new ArrayList<>();
         final Logger logger = (Logger) LogManager.getLogger(Faiss1040ScalarQuantizedKnnVectorsReader.class);
@@ -292,7 +345,8 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
             final Faiss1040ScalarQuantizedKnnVectorsReader reader = createReader(
                 new FieldInfos(new FieldInfo[] { fi }),
                 Collections.emptySet(),
-                fvr
+                fvr,
+                format
             );
 
             // Should not throw — returns early with info log
@@ -304,8 +358,7 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
                 );
             assertTrue("Expected INFO log about no vectors present", foundInfoLog);
 
-            // vectorValue should never be called since size is 0
-            verify(mockVectorValues, org.mockito.Mockito.never()).vectorValue(org.mockito.ArgumentMatchers.anyInt());
+            verify(fvr, never()).getFloatVectorValues(anyString());
         } finally {
             logger.removeAppender(appender);
             logger.setLevel(originalLevel);
@@ -323,13 +376,43 @@ public class Faiss1040ScalarQuantizedKnnVectorsReaderTests extends KNNTestCase {
         return b.build();
     }
 
-    @SneakyThrows
     private static Faiss1040ScalarQuantizedKnnVectorsReader createReader(FieldInfos fieldInfos, Set<String> files, FlatVectorsReader fvr) {
+        return createReader(fieldInfos, files, fvr, mock(KNN1040ScalarQuantizedVectorsFormat.class));
+    }
+
+    private static Faiss1040ScalarQuantizedKnnVectorsReader createReader(
+        FieldInfos fieldInfos,
+        Set<String> files,
+        FlatVectorsReader fvr,
+        KNN1040ScalarQuantizedVectorsFormat format
+    ) {
+        return createReader(
+            fieldInfos,
+            files,
+            fvr,
+            format,
+            new KNN1040ScalarQuantizedVectorsFormat.Readers(mock(Lucene104ScalarQuantizedVectorsReader.class), fvr)
+        );
+    }
+
+    @SneakyThrows
+    private static Faiss1040ScalarQuantizedKnnVectorsReader createReader(
+        FieldInfos fieldInfos,
+        Set<String> files,
+        FlatVectorsReader fvr,
+        KNN1040ScalarQuantizedVectorsFormat format,
+        KNN1040ScalarQuantizedVectorsFormat.Readers searchReaders
+    ) {
         Directory dir = mock(Directory.class);
         when(dir.openInput(any(), any())).thenReturn(mock(IndexInput.class));
         SegmentInfo si = mock(SegmentInfo.class);
         when(si.files()).thenReturn(files);
         when(si.getId()).thenReturn((si.hashCode() + "").getBytes(StandardCharsets.UTF_8));
-        return new Faiss1040ScalarQuantizedKnnVectorsReader(new SegmentReadState(dir, si, fieldInfos, IOContext.DEFAULT), fvr);
+        return new Faiss1040ScalarQuantizedKnnVectorsReader(
+            new SegmentReadState(dir, si, fieldInfos, IOContext.DEFAULT),
+            fvr,
+            format,
+            searchReaders
+        );
     }
 }

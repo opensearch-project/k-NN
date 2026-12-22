@@ -26,6 +26,7 @@ import static org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat.DEFAUL
 import static org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat.HNSW_GRAPH_THRESHOLD;
 import static org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat.MAXIMUM_BEAM_WIDTH;
 import static org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat.MAXIMUM_MAX_CONN;
+import static org.opensearch.knn.index.codec.util.KNNCodecUtil.updateVectorFileAccessHint;
 
 /**
  * HNSW format for half-float vectors. Mostly identical to {@link org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsFormat},
@@ -95,7 +96,7 @@ public class KNN1040HnswHalfFloatVectorsFormat extends KnnVectorsFormat {
 
     @Override
     public KnnVectorsReader fieldsReader(SegmentReadState state) throws IOException {
-        return new Lucene99HnswVectorsReader(state, flatVectorsFormat.fieldsReader(state));
+        return new Lucene99HnswVectorsReader(state, flatVectorsFormat.fieldsReader(updateVectorFileAccessHint(state)));
     }
 
     @Override
