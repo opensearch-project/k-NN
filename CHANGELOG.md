@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Add `knn.search.exclude_vectors_from_source.enabled` cluster setting as a kill switch for the default `knn_vector` `_source` excludes [#3729](https://github.com/opensearch-project/k-NN/pull/3729)
 * Read prefetched ranges of Direct I/O vector data on a new read pool [#3730](https://github.com/opensearch-project/k-NN/pull/3730)
 * Add a node setting to read fewer bytes of Direct I/O vector data [#3749](https://github.com/opensearch-project/k-NN/issues/3749)
+* Use memory-optimized search for eligible Faiss fields on warm indices (`index.warm: true`), so warm shards read only the graph blocks a search touches instead of loading the whole graph into native memory [#3750](https://github.com/opensearch-project/k-NN/pull/3750)
 
 ### Maintenance
 * Establish a separate Mend dependency baseline for the 2.19 maintenance branch [#3665](https://github.com/opensearch-project/k-NN/pull/3665).

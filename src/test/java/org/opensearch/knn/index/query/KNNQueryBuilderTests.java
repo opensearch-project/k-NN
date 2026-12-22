@@ -1084,6 +1084,114 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         }
     }
 
+    public void testDoToQuery_whenWarmIndex_thenMemoryOptimizedSearch() {
+        for (VectorDataType vectorDataType : List.of(VectorDataType.FLOAT, VectorDataType.BYTE, VectorDataType.BINARY)) {
+            final float[] queryVector = vectorDataType == VectorDataType.BINARY ? new float[] { 77f } : QUERY_VECTOR;
+            final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+
+            final Query warmQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, true);
+            final Query hotQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, false);
+
+            assertEquals(NativeEngineKnnVectorQuery.class, warmQuery.getClass());
+            assertTrue(((NativeEngineKnnVectorQuery) warmQuery).getKnnQuery().isMemoryOptimizedSearch());
+            assertEquals(KNNQuery.class, hotQuery.getClass());
+            assertFalse(((KNNQuery) hotQuery).isMemoryOptimizedSearch());
+        }
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenRadialSearch_thenMemoryOptimizedRadius() {
+        final KNNQueryBuilder maxDistanceQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .maxDistance(MAX_DISTANCE)
+            .build();
+        final KNNQueryBuilder minScoreQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .minScore(MIN_SCORE)
+            .build();
+
+        final KNNQuery warmMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+        final KNNQuery warmMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+
+        assertTrue(warmMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(
+            MemoryOptimizedSearchScoreConverter.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2),
+            warmMaxDistanceQuery.getRadius(),
+            0
+        );
+        assertFalse(hotMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2), hotMaxDistanceQuery.getRadius(), 0);
+        assertTrue(warmMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(MemoryOptimizedSearchScoreConverter.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), warmMinScoreQuery.getRadius(), 0);
+        assertFalse(hotMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), hotMinScoreQuery.getRadius(), 0);
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenLuceneEngine_thenLuceneQuery() {
+        final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
+
+        final Query query = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.LUCENE, VectorDataType.FLOAT, true);
+
+        assertEquals(LuceneEngineKnnVectorQuery.class, query.getClass());
+    }
+
+    private Query doToQueryWithWarmIndex(
+        final KNNQueryBuilder knnQueryBuilder,
+        final KNNEngine knnEngine,
+        final VectorDataType vectorDataType,
+        final boolean isWarmIndex
+    ) {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any())).thenReturn(false);
+            knnSettingsMockedStatic.when(() -> KNNSettings.isWarmIndex(any())).thenReturn(isWarmIndex);
+
+            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
+            IndexSettings indexSettings = mock(IndexSettings.class);
+            when(mockQueryShardContext.getIndexSettings()).thenReturn(indexSettings);
+            when(indexSettings.getMaxResultWindow()).thenReturn(1000);
+            KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+            when(mockKNNVectorField.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(mockKNNVectorField.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(mockKNNVectorField.getVectorDataType()).thenReturn(vectorDataType);
+            when(mockKNNVectorField.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            MethodComponentContext methodComponentContext = new MethodComponentContext(
+                org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+                ImmutableMap.of()
+            );
+            KNNMethodContext knnMethodContext = new KNNMethodContext(knnEngine, SpaceType.L2, methodComponentContext);
+            when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(
+                getMappingConfigForMethodMapping(knnMethodContext, vectorDataType == VectorDataType.BINARY ? 8 : 4)
+            );
+            when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+
+            return knnQueryBuilder.doToQuery(mockQueryShardContext);
+        }
+    }
+
     @SneakyThrows
     public void testDoToQuery_FromModel() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);

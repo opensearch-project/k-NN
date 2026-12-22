@@ -1177,6 +1177,17 @@ public class KNNSettings {
         return getIndexSettings(indexName).getAsBoolean(MEMORY_OPTIMIZED_KNN_SEARCH_MODE, DEFAULT_MEMORY_OPTIMIZED_KNN_SEARCH_MODE);
     }
 
+    /**
+     * Return whether the given index is a warm index, from its {@code index.warm} setting.
+     * The value comes from the index metadata, so during a tier move it reports the target tier before the shards have moved.
+     *
+     * @param indexName The name of the index.
+     * @return True if the index is a warm index, otherwise False.
+     */
+    public static boolean isWarmIndex(@NonNull final String indexName) {
+        return getIndexSettings(indexName).getAsBoolean(IndexModule.IS_WARM_INDEX_SETTING.getKey(), false);
+    }
+
     public static Settings getIndexSettings(@NonNull final String indexName) {
         return KNNSettings.state().clusterService.state().getMetadata().index(indexName).getSettings();
     }
