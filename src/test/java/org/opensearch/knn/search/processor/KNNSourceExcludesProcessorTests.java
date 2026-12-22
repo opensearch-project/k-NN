@@ -14,16 +14,21 @@ import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.ClusterSettings;
+import org.opensearch.common.settings.Settings;
 import org.apache.lucene.search.join.ScoreMode;
 import org.opensearch.index.query.InnerHitBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.NestedQueryBuilder;
 import org.opensearch.knn.KNNTestCase;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.fetch.subphase.FetchSourceContext;
 import org.opensearch.search.pipeline.ProcessorGenerationContext;
 
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -34,12 +39,15 @@ import static org.mockito.Mockito.when;
 public class KNNSourceExcludesProcessorTests extends KNNTestCase {
 
     private ClusterService clusterService;
+    private ClusterSettings clusterSettings;
     private IndexNameExpressionResolver indexNameExpressionResolver;
 
     @Override
     public void setUp() throws Exception {
         super.setUp();
         clusterService = mock(ClusterService.class);
+        clusterSettings = new ClusterSettings(Settings.EMPTY, Set.of(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING));
+        when(clusterService.getClusterSettings()).thenReturn(clusterSettings);
         indexNameExpressionResolver = mock(IndexNameExpressionResolver.class);
     }
 
@@ -207,6 +215,48 @@ public class KNNSourceExcludesProcessorTests extends KNNTestCase {
         Set<String> excludes = Set.of(ctx.excludes());
         assertTrue(excludes.contains("vec1"));
         assertTrue(excludes.contains("vec2"));
+    }
+
+    public void testProcessRequest_otherIndexMappingExcludes_doNotDropVectorField_inAnyOrder() {
+        // index-a stores "vec" in _source; index-b already excludes "vec" in its mapping. index-b's mapping
+        // excludes must only filter index-b's own fields, so "vec" stays excluded whatever the resolution order.
+        IndexMetadata idxA = mockIndexMetadata(Map.of("properties", Map.of("vec", Map.of("type", "knn_vector", "dimension", 3))));
+        IndexMetadata idxB = mockIndexMetadata(
+            Map.of("_source", Map.of("excludes", List.of("vec")), "properties", Map.of("vec", Map.of("type", "knn_vector", "dimension", 3)))
+        );
+        mockClusterState(Map.of("index-a", idxA, "index-b", idxB));
+
+        for (String[] order : new String[][] { { "index-a", "index-b" }, { "index-b", "index-a" } }) {
+            when(indexNameExpressionResolver.concreteIndexNames(any(ClusterState.class), any(SearchRequest.class))).thenReturn(order);
+
+            SearchRequest request = new SearchRequest(order);
+            request.source(new SearchSourceBuilder());
+            SearchRequest result = createProcessor().processRequest(request);
+
+            FetchSourceContext ctx = result.source().fetchSource();
+            assertNotNull("order " + Arrays.toString(order), ctx);
+            assertTrue("order " + Arrays.toString(order), Set.of(ctx.excludes()).contains("vec"));
+        }
+    }
+
+    public void testProcessRequest_otherIndexMappingExcludesGlob_doesNotDropVectorField() {
+        // index-c has no vector fields but excludes "emb*" in its mapping; it must not drop index-a's "embedding".
+        IndexMetadata idxA = mockIndexMetadata(Map.of("properties", Map.of("embedding", Map.of("type", "knn_vector", "dimension", 3))));
+        IndexMetadata idxC = mockIndexMetadata(
+            Map.of("_source", Map.of("excludes", List.of("emb*")), "properties", Map.of("title", Map.of("type", "text")))
+        );
+        mockClusterState(Map.of("index-a", idxA, "index-c", idxC));
+        when(indexNameExpressionResolver.concreteIndexNames(any(ClusterState.class), any(SearchRequest.class))).thenReturn(
+            new String[] { "index-a", "index-c" }
+        );
+
+        SearchRequest request = new SearchRequest("index-a", "index-c");
+        request.source(new SearchSourceBuilder());
+        SearchRequest result = createProcessor().processRequest(request);
+
+        FetchSourceContext ctx = result.source().fetchSource();
+        assertNotNull(ctx);
+        assertTrue(Set.of(ctx.excludes()).contains("embedding"));
     }
 
     public void testProcessRequest_aliasResolvesToConcreteIndex_addsExclude() {
@@ -725,6 +775,34 @@ public class KNNSourceExcludesProcessorTests extends KNNTestCase {
         assertTrue(factory.shouldGenerate(context));
     }
 
+    public void testFactory_shouldGenerate_killSwitchDisabled_returnsFalse() {
+        setExcludeVectorsFromSourceEnabled(false);
+        KNNSourceExcludesProcessor.Factory factory = new KNNSourceExcludesProcessor.Factory(clusterService, indexNameExpressionResolver);
+        SearchRequest request = new SearchRequest("test-index");
+        request.source(new SearchSourceBuilder());
+
+        ProcessorGenerationContext context = new ProcessorGenerationContext(request, null);
+        assertFalse(factory.shouldGenerate(context));
+    }
+
+    public void testFactory_shouldGenerate_killSwitchReEnabled_returnsTrue() {
+        KNNSourceExcludesProcessor.Factory factory = new KNNSourceExcludesProcessor.Factory(clusterService, indexNameExpressionResolver);
+        SearchRequest request = new SearchRequest("test-index");
+        request.source(new SearchSourceBuilder());
+        ProcessorGenerationContext context = new ProcessorGenerationContext(request, null);
+
+        setExcludeVectorsFromSourceEnabled(false);
+        assertFalse(factory.shouldGenerate(context));
+
+        setExcludeVectorsFromSourceEnabled(true);
+        assertTrue("the same factory must pick up the dynamic update", factory.shouldGenerate(context));
+    }
+
+    public void testFactory_shouldGenerate_killSwitchDefaultsToEnabled() {
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE);
+        assertTrue(clusterSettings.get(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING));
+    }
+
     public void testFactory_create_returnsValidProcessor() {
         KNNSourceExcludesProcessor.Factory factory = new KNNSourceExcludesProcessor.Factory(clusterService, indexNameExpressionResolver);
         SearchRequest request = new SearchRequest("test-index");
@@ -752,6 +830,10 @@ public class KNNSourceExcludesProcessorTests extends KNNTestCase {
         when(mappingMetadata.sourceAsMap()).thenReturn(mappingSource);
         when(indexMetadata.mapping()).thenReturn(mappingMetadata);
         return indexMetadata;
+    }
+
+    private void setExcludeVectorsFromSourceEnabled(boolean value) {
+        clusterSettings.applySettings(Settings.builder().put(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED, value).build());
     }
 
     private void mockClusterState(Map<String, IndexMetadata> indices) {

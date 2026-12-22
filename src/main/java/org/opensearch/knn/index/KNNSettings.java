@@ -138,6 +138,10 @@ public class KNNSettings {
     public static final String INDEX_KNN_DIRECT_IO_RESCORE_ENABLED = "index.knn.direct_io.rescore.enabled";
     public static final boolean INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE = false;
 
+    // Kill switch for the system-generated knn_default_excludes search processor, which strips knn_vector fields from _source.
+    public static final String KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED = "knn.search.exclude_vectors_from_source.enabled";
+    public static final boolean KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE = true;
+
     /**
      * Default setting values
      *
@@ -201,6 +205,19 @@ public class KNNSettings {
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED,
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE,
         IndexScope,
+        Dynamic
+    );
+
+    /**
+     * Cluster-level kill switch for the system-generated {@link org.opensearch.knn.search.processor.KNNSourceExcludesProcessor},
+     * which excludes {@code knn_vector} fields from {@code _source} in search responses. Defaults to {@code true}.
+     * Set to {@code false} to return vectors in {@code _source} cluster-wide without changing queries.
+     * Dynamic: the value is read on every search request, so a change applies to the next search.
+     */
+    public static final Setting<Boolean> KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING = Setting.boolSetting(
+        KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED,
+        KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE,
+        NodeScope,
         Dynamic
     );
 
@@ -792,6 +809,7 @@ public class KNNSettings {
             QUANTIZATION_STATE_CACHE_EXPIRY_TIME_MINUTES_SETTING,
             KNN_DISK_VECTOR_SHARD_LEVEL_RESCORING_DISABLED_SETTING,
             INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_SETTING,
+            KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING,
             KNN_DERIVED_SOURCE_ENABLED_SETTING,
             MEMORY_OPTIMIZED_KNN_SEARCH_MODE_SETTING,
             // Index level remote vector build settings

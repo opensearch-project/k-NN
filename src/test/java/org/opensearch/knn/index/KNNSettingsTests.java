@@ -393,4 +393,15 @@ public class KNNSettingsTests extends KNNTestCase {
             )
         );
     }
+
+    public void testExcludeVectorsFromSourceDefaultsToTrueAndIsRegisteredAsDynamicClusterSetting() {
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE);
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.getDefault(Settings.EMPTY));
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.hasNodeScope());
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.isDynamic());
+        assertTrue(
+            "the key must be registered, or the cluster could not carry it",
+            new KNNPlugin().getSettings().contains(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING)
+        );
+    }
 }
