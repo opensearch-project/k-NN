@@ -18,6 +18,7 @@ import org.opensearch.common.network.NetworkModule;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.unit.ByteSizeValue;
 import org.opensearch.env.Environment;
+import org.opensearch.index.IndexModule;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
 import org.opensearch.knn.plugin.KNNPlugin;
@@ -258,6 +259,25 @@ public class KNNSettingsTests extends KNNTestCase {
         boolean shardLevelRescoringDisabled = KNNSettings.isShardLevelRescoringDisabledForDiskBasedVector(INDEX_NAME);
         mockNode.close();
         assertEquals(userDefinedRescoringDisabled, shardLevelRescoringDisabled);
+    }
+
+    @SneakyThrows
+    public void testIsWarmIndex_thenFollowsIndexWarmSetting() {
+        final String warmIndexName = INDEX_NAME + "-warm";
+        Node mockNode = createMockNode(Collections.emptyMap());
+        mockNode.start();
+        ClusterService clusterService = mockNode.injector().getInstance(ClusterService.class);
+        mockNode.client().admin().cluster().state(new ClusterStateRequest()).actionGet();
+        mockNode.client().admin().indices().create(new CreateIndexRequest(INDEX_NAME)).actionGet();
+        final Settings warmSettings = Settings.builder().put(IndexModule.IS_WARM_INDEX_SETTING.getKey(), true).build();
+        mockNode.client().admin().indices().create(new CreateIndexRequest(warmIndexName, warmSettings)).actionGet();
+        KNNSettings.state().setClusterService(clusterService);
+
+        boolean plainIndexIsWarm = KNNSettings.isWarmIndex(INDEX_NAME);
+        boolean warmIndexIsWarm = KNNSettings.isWarmIndex(warmIndexName);
+        mockNode.close();
+        assertFalse(plainIndexIsWarm);
+        assertTrue(warmIndexIsWarm);
     }
 
     @SneakyThrows
