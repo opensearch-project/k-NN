@@ -24,6 +24,7 @@ import org.opensearch.knn.KNNResult;
 import org.opensearch.knn.common.KNNConstants;
 import org.opensearch.knn.index.engine.KNNEngine;
 import org.opensearch.knn.index.query.KNNQueryBuilder;
+import org.opensearch.knn.index.query.rescore.RescoreContext;
 import org.opensearch.script.Script;
 
 import java.util.ArrayList;
@@ -123,6 +124,41 @@ public class VectorDataTypeIT extends KNNRestTestCase {
         Response response = searchKNNIndex(INDEX_NAME, new KNNQueryBuilder(FIELD_NAME, convertByteToFloatArray(queryVector), 4), 4);
 
         validateL2SearchResults(response);
+    }
+
+    public void testSearchWithByteVectorAndRescoreUsingLuceneEngine_thenBadRequest() {
+        assertRescoreRejectedOnByteField(KNNEngine.LUCENE);
+    }
+
+    public void testSearchWithByteVectorAndRescoreUsingFaissEngine_thenBadRequest() {
+        assertRescoreRejectedOnByteField(KNNEngine.FAISS);
+    }
+
+    @SneakyThrows
+    private void assertRescoreRejectedOnByteField(KNNEngine engine) {
+        createKnnIndexMappingWithCustomEngine(2, SpaceType.L2, VectorDataType.BYTE.getValue(), engine.getName());
+        ingestL2ByteTestData();
+
+        Byte[] queryVector = { 1, 1 };
+        KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(convertByteToFloatArray(queryVector))
+            .k(4)
+            .rescoreContext(RescoreContext.getDefault())
+            .build();
+        ResponseException ex = expectThrows(ResponseException.class, () -> searchKNNIndex(INDEX_NAME, knnQueryBuilder, 4));
+        assertEquals(RestStatus.BAD_REQUEST.getStatus(), ex.getResponse().getStatusLine().getStatusCode());
+        assertTrue(
+            ex.getMessage()
+                .contains(
+                    String.format(
+                        Locale.ROOT,
+                        "rescore is not supported for field [%s] with data_type [%s]",
+                        FIELD_NAME,
+                        VectorDataType.BYTE.getValue()
+                    )
+                )
+        );
     }
 
     @SneakyThrows
