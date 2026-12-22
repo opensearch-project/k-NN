@@ -20,6 +20,7 @@ import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.script.Script;
 import org.opensearch.knn.KNNRestTestCase;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.engine.KNNEngine;
 import org.opensearch.knn.plugin.script.KNNScoringScriptEngine;
@@ -98,6 +99,40 @@ public class KNNSourceExcludesProcessorIT extends KNNRestTestCase {
         assertFalse("Vector field should be excluded from _source by default", source.containsKey(VECTOR_FIELD));
 
         deleteIndex(indexName);
+    }
+
+    @SneakyThrows
+    public void testSearchResponse_excludeVectorsFromSourceClusterSetting_togglesVectorInSource() {
+        String indexName = INDEX_NAME + "-cluster-setting";
+        createIndexWithVectorAndTextField(indexName);
+        indexDocumentWithVectorAndText(indexName, "1", TEST_VECTOR, "hello world");
+        refreshIndex(indexName);
+
+        String query = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("query")
+            .startObject("match_all")
+            .endObject()
+            .endObject()
+            .endObject()
+            .toString();
+
+        try {
+            Map<String, Object> source = getSource(parseHits(performSearch(indexName, query)).get(0));
+            assertTrue(source.containsKey(TEXT_FIELD));
+            assertFalse("Vector field should be excluded from _source by default", source.containsKey(VECTOR_FIELD));
+
+            updateClusterSettings(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED, false);
+            source = getSource(parseHits(performSearch(indexName, query)).get(0));
+            assertTrue("Vector field should be returned when the kill switch is off", source.containsKey(VECTOR_FIELD));
+
+            updateClusterSettings(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED, true);
+            source = getSource(parseHits(performSearch(indexName, query)).get(0));
+            assertFalse("Vector field should be excluded again when the kill switch is back on", source.containsKey(VECTOR_FIELD));
+        } finally {
+            updateClusterSettings(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED, null);
+            deleteIndex(indexName);
+        }
     }
 
     @SneakyThrows

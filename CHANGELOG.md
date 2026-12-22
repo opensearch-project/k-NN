@@ -10,7 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Add bulk SIMD scoring for SQ 2-bit and 4-bit HNSW search with runtime-dispatched kernels [#3669](https://github.com/opensearch-project/k-NN/pull/3669)
 * Add support for reading the full-precision vector data with Direct I/O [#3701](https://github.com/opensearch-project/k-NN/pull/3701)
 * Support multi-layer CAGRA HNSW graphs (`base_level_only=false`) in memory-optimized search, and fix an off-by-one in `numLevels` that skipped the top level of Faiss HNSW graphs [#3675](https://github.com/opensearch-project/k-NN/issues/3675)
+* Add `knn.search.exclude_vectors_from_source.enabled` cluster setting as a kill switch for the default `knn_vector` `_source` excludes [#3729](https://github.com/opensearch-project/k-NN/pull/3729)
 * Read prefetched ranges of Direct I/O vector data on a new read pool [#3730](https://github.com/opensearch-project/k-NN/pull/3730)
+* Use memory-optimized search for eligible Faiss fields on warm indices (`index.warm: true`), so warm shards read only the graph blocks a search touches instead of loading the whole graph into native memory [#3750](https://github.com/opensearch-project/k-NN/pull/3750)
 
 ### Maintenance
 * Establish a separate Mend dependency baseline for the 2.19 maintenance branch [#3665](https://github.com/opensearch-project/k-NN/pull/3665).
@@ -22,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Fix Windows JNI build with CMake 4.5.0 by replacing `--parallel` flag with `-- -j` in `buildJniLib` task [#3713](https://github.com/opensearch-project/k-NN/pull/3713)
 
 ### Bug Fixes
+* Reject `rescore` on byte vector fields with a validation error instead of failing with a `NullPointerException` on the Lucene engine [#3672](https://github.com/opensearch-project/k-NN/pull/3672)
 * Back off on throttled remote build status polls instead of failing the build [#3737](https://github.com/opensearch-project/k-NN/pull/3737)
 * Re-apply the AVX512 SPR FP16 bulk similarity chunked prefetch from #3341, lost in #3190 [#3732](https://github.com/opensearch-project/k-NN/pull/3732)
 * Fix native scoring reading vectors from the wrong address when a field's vector data spans more than one mmap chunk [#3728](https://github.com/opensearch-project/k-NN/pull/3728)

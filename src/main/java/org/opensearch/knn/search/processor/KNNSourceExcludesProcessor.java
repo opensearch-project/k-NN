@@ -22,6 +22,7 @@ import org.opensearch.index.query.NestedQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.common.regex.Regex;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.mapper.KNNVectorFieldMapper;
 import org.opensearch.search.fetch.StoredFieldsContext;
 import org.opensearch.search.fetch.subphase.FetchSourceContext;
@@ -52,6 +53,8 @@ import java.util.Set;
  * <ul>
  *   <li>The request has no target indices, or none resolve to a concrete index.</li>
  *   <li>The index mapping has {@code "_source": {"enabled": false}} — nothing to filter.</li>
+ *   <li>The cluster setting {@code knn.search.exclude_vectors_from_source.enabled} is {@code false} —
+ *       the kill switch turns the processor off cluster-wide.</li>
  *   <li>The request explicitly disables source ({@code _source: false}) or fully enables it
  *       ({@code _source: true} with no includes/excludes).</li>
  *   <li>{@code stored_fields: _none_} — source is suppressed at the transport layer.</li>
@@ -161,8 +164,12 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
         if (SourceInspector.isEnabled(mappingSource) == false) {
             return;
         }
-        collectVectorFields(mappingSource, "", vectorFields);
-        vectorFields.removeIf(field -> SourceInspector.isAlreadyExcluded(field, mappingSource));
+        // Filter against this index's own mapping excludes before merging, so one index's mapping
+        // cannot drop a vector field that another index in the same request still stores.
+        final Set<String> indexVectorFields = new HashSet<>();
+        collectVectorFields(mappingSource, "", indexVectorFields);
+        indexVectorFields.removeIf(field -> SourceInspector.isAlreadyExcluded(field, mappingSource));
+        vectorFields.addAll(indexVectorFields);
     }
 
     /**
@@ -277,10 +284,11 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
      * System-generated factory for {@link KNNSourceExcludesProcessor}.
      *
      * <p>{@link #shouldGenerate} is evaluated once per search request before the pipeline is built.
-     * It returns {@code false} for requests where applying source excludes would be a no-op or
-     * incorrect (parent-task sub-requests, source already disabled/fully-enabled, stored fields
-     * suppressed). Inner-hit source constraints are evaluated at {@link #processRequest} time
-     * since the factory does not have access to mapping data.
+     * It returns {@code false} when the {@code knn.search.exclude_vectors_from_source.enabled} kill switch
+     * is off, and for requests where applying source excludes would be a no-op or incorrect (parent-task
+     * sub-requests, source already disabled/fully-enabled, stored fields suppressed). Inner-hit source
+     * constraints are evaluated at {@link #processRequest} time since the factory does not have access
+     * to mapping data.
      */
     public static class Factory implements SystemGeneratedProcessor.SystemGeneratedFactory<SearchRequestProcessor> {
         public static final String TYPE = "knn_default_excludes_factory";
@@ -304,6 +312,10 @@ public final class KNNSourceExcludesProcessor extends AbstractProcessor implemen
         @Override
         public boolean shouldGenerate(ProcessorGenerationContext context) {
             if (context.searchRequest() == null) {
+                return false;
+            }
+
+            if (clusterService.getClusterSettings().get(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING) == false) {
                 return false;
             }
 
