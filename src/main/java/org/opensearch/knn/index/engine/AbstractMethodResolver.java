@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.opensearch.knn.common.KNNConstants.METHOD_ENCODER_PARAMETER;
+import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_SEARCH;
 
 /**
  * Abstract {@link MethodResolver} with helpful utilitiy functions that can be shared across different
@@ -57,6 +58,11 @@ public abstract class AbstractMethodResolver implements MethodResolver {
             methodComponent,
             knnMethodConfigContext
         );
+        // Leave a defaulted ef_search out so search can tell it from one set in the mapping, which must win over
+        // index.knn.algo_param.ef_search. The build still gets the default: the library indexing context fills it in again.
+        if (methodComponentContext.getParameters().containsKey(METHOD_PARAMETER_EF_SEARCH) == false) {
+            resolvedParams.remove(METHOD_PARAMETER_EF_SEARCH);
+        }
         methodComponentContext.getParameters().putAll(resolvedParams);
     }
 
