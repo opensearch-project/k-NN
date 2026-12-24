@@ -140,11 +140,17 @@ jobs:
         os: [ubuntu-24.04]
         bwc_version: [ "2.20.0-SNAPSHOT", "3.8.0", "3.9.0", "3.10.0" ]
         opensearch_version: [ "3.11.0-SNAPSHOT" ]
+        # With security, every node runs the Security plugin of its own version. Upgrades from 2.x run without it.
+        security: [ false, true ]
+        exclude:
+          - bwc_version: "2.20.0-SNAPSHOT"
+            security: true
 
     name: k-NN Rolling-Upgrade BWC Tests
     runs-on: ${{ matrix.os }}
     env:
       BWC_VERSION_ROLLING_UPGRADE: ${{ matrix.bwc_version }}
+      SECURITY_FLAG: ${{ matrix.security && '-Dsecurity.enabled=true' || '' }}
 
     steps:
       - name: Checkout k-NN
@@ -206,16 +212,16 @@ jobs:
           if lscpu | grep -q "GenuineIntel" && lscpu | grep -i avx512_fp16 | grep -i avx512_bf16 | grep -i avx512_vpopcntdq
           then
             echo "the system is an Intel(R) Sapphire Rapids or a newer-generation processor"
-            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE -Dnproc.count=`nproc` -Davx512_spr.enabled=true
+            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE $SECURITY_FLAG -Dnproc.count=`nproc` -Davx512_spr.enabled=true
           else  
             echo "avx512 available on system"
-            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE -Dnproc.count=`nproc` -Davx512_spr.enabled=false
+            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE $SECURITY_FLAG -Dnproc.count=`nproc` -Davx512_spr.enabled=false
           fi
           elif lscpu  | grep -i avx2
           then
             echo "avx2 available on system"
-            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE -Dnproc.count=`nproc` -Davx512_spr.enabled=false -Davx512.enabled=false
+            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE $SECURITY_FLAG -Dnproc.count=`nproc` -Davx512_spr.enabled=false -Davx512.enabled=false
           else
             echo "avx512 and avx2 not available on system"
-            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE -Davx2.enabled=false -Davx512_spr.enabled=false -Davx512.enabled=false -Dsimd.enabled=false -Dnproc.count=`nproc`
+            ./gradlew :qa:rolling-upgrade:testRollingUpgrade -Dtests.bwc.version=$BWC_VERSION_ROLLING_UPGRADE $SECURITY_FLAG -Davx2.enabled=false -Davx512_spr.enabled=false -Davx512.enabled=false -Dsimd.enabled=false -Dnproc.count=`nproc`
           fi  
