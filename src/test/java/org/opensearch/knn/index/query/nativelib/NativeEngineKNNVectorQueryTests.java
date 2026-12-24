@@ -728,7 +728,6 @@ public class NativeEngineKNNVectorQueryTests extends OpenSearchTestCase {
             final int dimension = 128;
             final KNNQuery knnQuery = mock(KNNQuery.class);
             when(knnQuery.getField()).thenReturn("field");
-            when(knnQuery.getOriginalQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getK()).thenReturn(k);
             doReturn(Map.of(METHOD_PARAMETER_EF_SEARCH, efSearch)).when(knnQuery).getMethodParameters();
@@ -826,7 +825,6 @@ public class NativeEngineKNNVectorQueryTests extends OpenSearchTestCase {
             final int dimension = 128;
             final KNNQuery knnQuery = mock(KNNQuery.class);
             when(knnQuery.getField()).thenReturn("field");
-            when(knnQuery.getOriginalQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getK()).thenReturn(k);
             when(knnQuery.getMethodParameters()).thenReturn(null);
@@ -912,7 +910,6 @@ public class NativeEngineKNNVectorQueryTests extends OpenSearchTestCase {
             final KNNQuery knnQuery = mock(KNNQuery.class);
             final int k = 50;
             when(knnQuery.getField()).thenReturn("field");
-            when(knnQuery.getOriginalQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getQueryVector()).thenReturn(new float[dimension]);
             when(knnQuery.getK()).thenReturn(k);
             when(knnQuery.getMethodParameters()).thenReturn(Collections.emptyMap());
