@@ -39,7 +39,7 @@ jobs:
         opensearch_version : [ "2.19.9-SNAPSHOT" ]
 
     name: k-NN Restart-Upgrade BWC Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       BWC_VERSION_RESTART_UPGRADE: ${{ matrix.bwc_version }}
 
@@ -94,7 +94,7 @@ jobs:
         opensearch_version: [ "2.19.9-SNAPSHOT" ]
 
     name: k-NN Rolling-Upgrade BWC Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       BWC_VERSION_ROLLING_UPGRADE: ${{ matrix.bwc_version }}
 
