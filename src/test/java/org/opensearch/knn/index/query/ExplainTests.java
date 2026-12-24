@@ -683,16 +683,9 @@ public class ExplainTests extends KNNWeightTestCase {
         KNNWeight.initialize(mock(ModelDao.class));
         knnSettingsMockedStatic.when(() -> KNNSettings.getFilteredExactSearchThreshold(INDEX_NAME)).thenReturn(-1);
         final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
-        // 6 filtered docs * 400000 dimensions is above MAX_DISTANCE_COMPUTATIONS, so only the ef_search rule applies
+        // 6 filtered docs * 400000 dimensions is above MAX_DISTANCE_COMPUTATIONS, so only the filtered ANN cost rule applies
         final float[] vector = new float[400_000];
-        final Map<String, String> attributesMap = Map.of(
-            KNN_ENGINE,
-            KNNEngine.FAISS.getName(),
-            SPACE_TYPE,
-            SpaceType.L2.name(),
-            PARAMETERS,
-            "{\"name\":\"hnsw\",\"parameters\":{\"ef_search\":100}}"
-        );
+        final Map<String, String> attributesMap = Map.of(KNN_ENGINE, KNNEngine.FAISS.getName(), SPACE_TYPE, SpaceType.L2.name());
         setupTest(filterDocIds, attributesMap, 100, SpaceType.L2, true, null, vector, null);
 
         final KNNQuery query = new KNNQuery(FIELD_NAME, vector, 1, INDEX_NAME, FILTER_QUERY, null, null);
@@ -709,7 +702,7 @@ public class ExplainTests extends KNNWeightTestCase {
             score,
             ANN_SEARCH,
             EXACT_SEARCH,
-            "is estimated to compute more distances than the number of filteredIds = 6"
+            "since it is estimated to be cheaper than filtered ANN search for filteredIds = 6"
         );
         jniServiceMockedStatic.verifyNoInteractions();
     }

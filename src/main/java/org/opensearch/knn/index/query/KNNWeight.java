@@ -222,11 +222,9 @@ public abstract class KNNWeight extends Weight {
                     .append(" is greater than or equal to estimated distance computations = ")
                     .append(((long) cardinality) * knnQuery.getQueryDimension());
             } else if (!isExactSearchThresholdSettingSet(filterThresholdValue)
-                && isFilteredAnnSearchCostlierThanExact(context, cardinality, knnQuery.getK())) {
+                && isFilteredAnnCostlierThanExact(context, cardinality, knnQuery.getK())) {
                     sb.append(KNNConstants.EXACT_SEARCH)
-                        .append(" since filtered ")
-                        .append(KNNConstants.ANN_SEARCH)
-                        .append(" is estimated to compute more distances than the number of filteredIds = ")
+                        .append(" since it is estimated to be cheaper than filtered ANN search for filteredIds = ")
                         .append(cardinality);
                 }
         }
@@ -729,16 +727,20 @@ public abstract class KNNWeight extends Weight {
          * TODO we can have a different MAX_DISTANCE_COMPUTATIONS for binary index as computation cost for binary index
          * is cheaper than computation cost for non binary vector
          */
-        return isMaxDistCompGreaterThanEstimatedDistComp(filterIdsCount)
-            || isFilteredAnnSearchCostlierThanExact(context, filterIdsCount, k);
+        return isMaxDistCompGreaterThanEstimatedDistComp(filterIdsCount) || isFilteredAnnCostlierThanExact(context, filterIdsCount, k);
     }
 
     /**
-     * Whether a filtered ANN search of this leaf is expected to compute more distances than an exact search over the
-     * filtered docs. Only consulted when no exact search threshold is set for the index.
+     * The k a filtered native search needs to be expected to visit k matching docs: k / (fraction of docs that match).
      */
-    protected boolean isFilteredAnnSearchCostlierThanExact(final LeafReaderContext context, final int filterCardinality, final int k) {
-        return false;
+    static int raiseKForFilter(final int k, final int cardinality, final int maxDoc) {
+        return (int) Math.max(k, Math.min(Math.ceilDiv((long) k * maxDoc, (long) cardinality), cardinality));
+    }
+
+    // Filtered Faiss HNSW computes about 10 distances per unit of ef_search, exact search computes one per matching doc
+    private boolean isFilteredAnnCostlierThanExact(final LeafReaderContext context, final int cardinality, final int k) {
+        return knnQuery.isMemoryOptimizedSearch() == false
+            && 10L * raiseKForFilter(k, cardinality, context.reader().maxDoc()) > cardinality;
     }
 
     private boolean isMaxDistCompGreaterThanEstimatedDistComp(int filterDocsCardinality) {

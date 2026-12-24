@@ -12,10 +12,6 @@ import org.apache.lucene.index.SegmentReader;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.util.Version;
-import org.opensearch.common.xcontent.XContentHelper;
-import org.opensearch.common.xcontent.json.JsonXContent;
-import org.opensearch.knn.common.FieldInfoExtractor;
-import org.opensearch.knn.common.LeafReaderUtil;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -28,17 +24,11 @@ import org.opensearch.knn.jni.JNIService;
 import org.opensearch.knn.index.codec.util.NativeMemoryCacheKeyHelper;
 
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 import org.apache.lucene.util.BitSet;
 
-import static org.opensearch.knn.common.KNNConstants.KNN_ENGINE;
-import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_SEARCH;
-import static org.opensearch.knn.common.KNNConstants.MODEL_ID;
-import static org.opensearch.knn.common.KNNConstants.PARAMETERS;
 import static org.opensearch.knn.index.util.IndexUtil.getParametersAtLoading;
 import static org.opensearch.knn.plugin.stats.KNNCounter.GRAPH_QUERY_ERRORS;
 
@@ -48,10 +38,6 @@ import static org.opensearch.knn.plugin.stats.KNNCounter.GRAPH_QUERY_ERRORS;
  */
 @Log4j2
 public class DefaultKNNWeight extends KNNWeight {
-    // Filtered Faiss HNSW computes about 7 to 11 distances per unit of ef_search, so exact search over the filter
-    // is cheaper once ef_search exceeds a tenth of the filter cardinality
-    static final int FILTERED_DISTANCES_PER_EF_SEARCH = 10;
-
     private final NativeMemoryCacheManager nativeMemoryCacheManager;
 
     public DefaultKNNWeight(KNNQuery query, float boost, Weight filterWeight) {
@@ -129,17 +115,17 @@ public class DefaultKNNWeight extends KNNWeight {
             }
             final int[] parentIds = getParentIdsArray(context);
             if (k > 0) {
-                final Map<String, ?> methodParameters = filterIdsBitSet != null && cardinality > 0 && knnEngine == KNNEngine.FAISS
-                    ? scaleEfSearchForFilter(knnQuery.getMethodParameters(), fieldInfo, k, cardinality, reader.maxDoc())
-                    : knnQuery.getMethodParameters();
+                // Faiss counts filtered out nodes toward ef_search, which native code raises to at least the k it is given.
+                // Asking for more results makes it search far enough to find k matching docs. The collector keeps the best k.
+                final int annK = cardinality > 0 ? raiseKForFilter(k, cardinality, reader.maxDoc()) : k;
                 if (knnQuery.getVectorDataType() == VectorDataType.BINARY
                     || quantizedVector != null && quantizationService.getVectorDataTypeForTransfer(fieldInfo) == VectorDataType.BINARY) {
                     results = JNIService.queryBinaryIndex(
                         indexAllocation.getMemoryAddress(),
                         // TODO: In the future, quantizedVector can have other data types than byte
                         quantizedVector == null ? knnQuery.getByteQueryVector() : quantizedVector,
-                        k,
-                        methodParameters,
+                        annK,
+                        knnQuery.getMethodParameters(),
                         knnEngine,
                         filterIds,
                         filterType.getValue(),
@@ -149,8 +135,8 @@ public class DefaultKNNWeight extends KNNWeight {
                     results = JNIService.queryIndex(
                         indexAllocation.getMemoryAddress(),
                         transformedVector == null ? knnQuery.getQueryVector() : transformedVector,
-                        k,
-                        methodParameters,
+                        annK,
+                        knnQuery.getMethodParameters(),
                         knnEngine,
                         filterIds,
                         filterType.getValue(),
@@ -190,84 +176,6 @@ public class DefaultKNNWeight extends KNNWeight {
         TopDocs topDocs = collector.topDocs();
         addExplainIfRequired(results, knnEngine, spaceType);
         return topDocs;
-    }
-
-    @Override
-    protected boolean isFilteredAnnSearchCostlierThanExact(final LeafReaderContext context, final int filterCardinality, final int k) {
-        final SegmentReader reader = LeafReaderUtil.tryGetSegmentReader(context.reader());
-        // ANN of a filter that matches every doc is not filtered, and radial search has no k to scale ef_search by
-        if (reader == null || k <= 0 || knnQuery.getRadius() != null || filterCardinality >= reader.maxDoc()) {
-            return false;
-        }
-        final FieldInfo fieldInfo = FieldInfoExtractor.getFieldInfo(reader, knnQuery.getField());
-        if (fieldInfo == null
-            || fieldInfo.getAttribute(MODEL_ID) != null
-            || KNNEngine.getEngine(fieldInfo.attributes().getOrDefault(KNN_ENGINE, KNNEngine.DEFAULT.getName())) != KNNEngine.FAISS) {
-            return false;
-        }
-        return isExactSearchCheaperThanFilteredAnn(knnQuery.getMethodParameters(), fieldInfo, k, filterCardinality, reader.maxDoc());
-    }
-
-    /**
-     * Whether the ef_search a filtered Faiss HNSW search would use, after {@link #scaleEfSearchForFilter}, is large
-     * enough that scoring every filtered doc computes fewer distances.
-     */
-    static boolean isExactSearchCheaperThanFilteredAnn(
-        final Map<String, ?> methodParameters,
-        final FieldInfo fieldInfo,
-        final int k,
-        final int cardinality,
-        final int maxDoc
-    ) {
-        final Map<String, ?> scaled = scaleEfSearchForFilter(methodParameters, fieldInfo, k, cardinality, maxDoc);
-        final Object efSearch = scaled == null ? null : scaled.get(METHOD_PARAMETER_EF_SEARCH);
-        return efSearch != null && ((Number) efSearch).longValue() * FILTERED_DISTANCES_PER_EF_SEARCH > cardinality;
-    }
-
-    /**
-     * Faiss HNSW counts filtered-out nodes toward ef_search, so a filter that accepts a fraction of the segment's docs
-     * only finds about that fraction of ef_search accepted candidates, and recall drops (k-NN#3606). This returns the
-     * method parameters with ef_search raised to min(ceil(k / selectivity), cardinality), so the queue is expected to hold
-     * k accepted docs, where selectivity is cardinality / maxDoc. It never lowers the ef_search Faiss would otherwise use,
-     * so queries that already raised ef_search for their filters search as before.
-     *
-     * @return method parameters with the scaled ef_search, or the given parameters if ef_search cannot be resolved
-     */
-    static Map<String, ?> scaleEfSearchForFilter(
-        final Map<String, ?> methodParameters,
-        final FieldInfo fieldInfo,
-        final int k,
-        final int cardinality,
-        final int maxDoc
-    ) {
-        Number efSearch = methodParameters == null ? null : (Number) methodParameters.get(METHOD_PARAMETER_EF_SEARCH);
-        if (efSearch == null) {
-            efSearch = getBuildTimeEfSearch(fieldInfo);
-        }
-        if (efSearch == null) {
-            return methodParameters;
-        }
-        // Faiss raises ef_search to at least k, see resolveHNSWEfSearch in faiss_wrapper.cpp
-        final long ef = Math.max(efSearch.intValue(), k);
-        final long efForKAccepted = Math.min(((long) k * maxDoc + cardinality - 1) / cardinality, cardinality);
-        final Map<String, Object> scaled = methodParameters == null ? new HashMap<>() : new HashMap<>(methodParameters);
-        // When cardinality < ef this keeps ef: lowering it below what Faiss would use can only cost recall
-        scaled.put(METHOD_PARAMETER_EF_SEARCH, (int) Math.max(ef, efForKAccepted));
-        return scaled;
-    }
-
-    /**
-     * The ef_search stored in the Faiss graph, which Faiss uses when the query has none. Null when the field has no
-     * ef_search parameter (IVF, model based and legacy fields).
-     */
-    @SuppressWarnings("unchecked")
-    private static Number getBuildTimeEfSearch(final FieldInfo fieldInfo) {
-        final String parameters = fieldInfo.attributes().get(PARAMETERS);
-        if (parameters == null) {
-            return null;
-        }
-        final Object methodParameters = XContentHelper.convertToMap(JsonXContent.jsonXContent, parameters, false).get(PARAMETERS);
-        return methodParameters instanceof Map ? (Number) ((Map<String, Object>) methodParameters).get(METHOD_PARAMETER_EF_SEARCH) : null;
     }
 
     /**
