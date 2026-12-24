@@ -679,6 +679,44 @@ public class ExplainTests extends KNNWeightTestCase {
     }
 
     @SneakyThrows
+    public void testANNWithFilterQuery_whenExactSearchIsCheaper_thenFallsBackToExactSearch() {
+        KNNWeight.initialize(mock(ModelDao.class));
+        knnSettingsMockedStatic.when(() -> KNNSettings.getFilteredExactSearchThreshold(INDEX_NAME)).thenReturn(-1);
+        final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
+        // 6 filtered docs * 400000 dimensions is above MAX_DISTANCE_COMPUTATIONS, so only the filtered ANN cost rule applies
+        final float[] vector = new float[400_000];
+        final Map<String, String> attributesMap = Map.of(KNN_ENGINE, KNNEngine.FAISS.getName(), SPACE_TYPE, SpaceType.L2.name());
+        setupTest(filterDocIds, attributesMap, 100, SpaceType.L2, true, null, vector, null);
+
+        final KNNQuery query = new KNNQuery(FIELD_NAME, vector, 1, INDEX_NAME, FILTER_QUERY, null, null);
+        query.setExplain(true);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, filterQueryWeight);
+        final KNNScorer knnScorer = (KNNScorer) knnWeight.scorer(leafReaderContext);
+        knnWeight.getKnnExplanation().addKnnScorer(leafReaderContext, knnScorer);
+        final int docId = knnScorer.iterator().nextDoc();
+        assertNotEquals(NO_MORE_DOCS, docId);
+        final float score = knnScorer.score();
+
+        assertExplanation(
+            knnWeight.explain(leafReaderContext, docId, score),
+            score,
+            ANN_SEARCH,
+            EXACT_SEARCH,
+            "since the number of documents returned are less than K = 1"
+        );
+        jniServiceMockedStatic.verifyNoInteractions();
+
+        // With exact search disabled, the ANN search has to run
+        knnSettingsMockedStatic.when(() -> KNNSettings.isKnnIndexFaissEfficientFilterExactSearchDisabled(INDEX_NAME)).thenReturn(true);
+        jniServiceMockedStatic.when(() -> JNIService.queryIndex(anyLong(), any(), anyInt(), any(), any(), any(), anyInt(), any()))
+            .thenReturn(getFilteredKNNQueryResults());
+        assertEquals(
+            PerLeafResult.SearchMode.APPROXIMATE_SEARCH,
+            new DefaultKNNWeight(query, 1.0f, filterQueryWeight).searchLeaf(leafReaderContext, 1).getSearchMode()
+        );
+    }
+
+    @SneakyThrows
     public void testANNWithFilterQuery_whenFilterIdLessThanK() {
         ModelDao modelDao = mock(ModelDao.class);
         KNNWeight.initialize(modelDao);

@@ -103,6 +103,21 @@ import static org.opensearch.knn.common.KNNConstants.VECTOR_DATA_TYPE_FIELD;
 import static org.opensearch.knn.utils.TopDocsTestUtils.buildTopDocs;
 
 public class KNNWeightTests extends KNNWeightTestCase {
+    public void testRaiseKForFilter() {
+        assertEquals(500, DefaultKNNWeight.raiseKForFilter(100, 2_000, 10_000));
+        // Rounded up
+        assertEquals(34, DefaultKNNWeight.raiseKForFilter(10, 3_000, 10_000));
+        // Every doc matches
+        assertEquals(100, DefaultKNNWeight.raiseKForFilter(100, 10_000, 10_000));
+        // Capped at the number of matching docs, but never below k
+        assertEquals(500, DefaultKNNWeight.raiseKForFilter(100, 500, 100_000));
+        assertEquals(100, DefaultKNNWeight.raiseKForFilter(100, 50, 100_000));
+        // k * maxDoc overflows an int
+        assertEquals(1_000_000, DefaultKNNWeight.raiseKForFilter(10_000, 1_000_000, Integer.MAX_VALUE));
+        // Radial search
+        assertEquals(0, DefaultKNNWeight.raiseKForFilter(0, 500, 100_000));
+    }
+
     public void testSearchUsesWrappedFieldView() throws IOException {
         final KNNQuery query = new KNNQuery(FIELD_NAME, QUERY_VECTOR, K, INDEX_NAME, null);
         final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, null);
@@ -602,6 +617,8 @@ public class KNNWeightTests extends KNNWeightTestCase {
     public void validateANNWithFilterQuery_whenDoingANN_thenSuccess(final boolean isBinary) throws IOException {
         // Given
         int k = 3;
+        // k / (6 of 7 docs match), rounded up
+        final int raisedK = 4;
         final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
         FixedBitSet filterBitSet = new FixedBitSet(filterDocIds.length);
         for (int docId : filterDocIds) {
@@ -612,7 +629,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                 () -> JNIService.queryBinaryIndex(
                     anyLong(),
                     eq(BYTE_QUERY_VECTOR),
-                    eq(k),
+                    eq(raisedK),
                     eq(HNSW_METHOD_PARAMETERS),
                     any(),
                     eq(filterBitSet.getBits()),
@@ -625,7 +642,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                 () -> JNIService.queryIndex(
                     anyLong(),
                     eq(QUERY_VECTOR),
-                    eq(k),
+                    eq(raisedK),
                     eq(HNSW_METHOD_PARAMETERS),
                     any(),
                     eq(filterBitSet.getBits()),
@@ -703,7 +720,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
                 () -> JNIService.queryBinaryIndex(
                     anyLong(),
                     eq(BYTE_QUERY_VECTOR),
-                    eq(k),
+                    eq(raisedK),
                     eq(HNSW_METHOD_PARAMETERS),
                     any(),
                     any(),
@@ -714,7 +731,16 @@ public class KNNWeightTests extends KNNWeightTestCase {
             );
         } else {
             jniServiceMockedStatic.verify(
-                () -> JNIService.queryIndex(anyLong(), eq(QUERY_VECTOR), eq(k), eq(HNSW_METHOD_PARAMETERS), any(), any(), anyInt(), any()),
+                () -> JNIService.queryIndex(
+                    anyLong(),
+                    eq(QUERY_VECTOR),
+                    eq(raisedK),
+                    eq(HNSW_METHOD_PARAMETERS),
+                    any(),
+                    any(),
+                    anyInt(),
+                    any()
+                ),
                 times(1)
             );
         }
@@ -1472,6 +1498,8 @@ public class KNNWeightTests extends KNNWeightTestCase {
         knnSettingsMockedStatic.when(() -> KNNSettings.isKnnIndexFaissEfficientFilterExactSearchDisabled(INDEX_NAME)).thenReturn(true);
 
         int k = 4;
+        // k / (6 of 7 docs match), rounded up
+        final int raisedK = 5;
         final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
         FixedBitSet filterBitSet = new FixedBitSet(filterDocIds.length);
         for (int docId : filterDocIds) {
@@ -1481,7 +1509,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
             () -> JNIService.queryIndex(
                 anyLong(),
                 eq(QUERY_VECTOR),
-                eq(k),
+                eq(raisedK),
                 eq(HNSW_METHOD_PARAMETERS),
                 any(),
                 eq(filterBitSet.getBits()),
@@ -1543,7 +1571,16 @@ public class KNNWeightTests extends KNNWeightTestCase {
         assertNotNull(docIdSetIterator);
         assertEquals(FILTERED_DOC_ID_TO_SCORES.size(), docIdSetIterator.cost());
         jniServiceMockedStatic.verify(
-            () -> JNIService.queryIndex(anyLong(), eq(QUERY_VECTOR), eq(k), eq(HNSW_METHOD_PARAMETERS), any(), any(), anyInt(), any()),
+            () -> JNIService.queryIndex(
+                anyLong(),
+                eq(QUERY_VECTOR),
+                eq(raisedK),
+                eq(HNSW_METHOD_PARAMETERS),
+                any(),
+                any(),
+                anyInt(),
+                any()
+            ),
             times(1)
         );
 
