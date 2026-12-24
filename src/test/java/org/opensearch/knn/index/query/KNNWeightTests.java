@@ -104,18 +104,18 @@ import static org.opensearch.knn.utils.TopDocsTestUtils.buildTopDocs;
 
 public class KNNWeightTests extends KNNWeightTestCase {
     public void testRaiseKForFilter() {
-        assertEquals(500, KNNWeight.raiseKForFilter(100, 2_000, 10_000));
+        assertEquals(500, DefaultKNNWeight.raiseKForFilter(100, 2_000, 10_000));
         // Rounded up
-        assertEquals(34, KNNWeight.raiseKForFilter(10, 3_000, 10_000));
+        assertEquals(34, DefaultKNNWeight.raiseKForFilter(10, 3_000, 10_000));
         // Every doc matches
-        assertEquals(100, KNNWeight.raiseKForFilter(100, 10_000, 10_000));
+        assertEquals(100, DefaultKNNWeight.raiseKForFilter(100, 10_000, 10_000));
         // Capped at the number of matching docs, but never below k
-        assertEquals(500, KNNWeight.raiseKForFilter(100, 500, 100_000));
-        assertEquals(100, KNNWeight.raiseKForFilter(100, 50, 100_000));
+        assertEquals(500, DefaultKNNWeight.raiseKForFilter(100, 500, 100_000));
+        assertEquals(100, DefaultKNNWeight.raiseKForFilter(100, 50, 100_000));
         // k * maxDoc overflows an int
-        assertEquals(1_000_000, KNNWeight.raiseKForFilter(10_000, 1_000_000, Integer.MAX_VALUE));
+        assertEquals(1_000_000, DefaultKNNWeight.raiseKForFilter(10_000, 1_000_000, Integer.MAX_VALUE));
         // Radial search
-        assertEquals(0, KNNWeight.raiseKForFilter(0, 500, 100_000));
+        assertEquals(0, DefaultKNNWeight.raiseKForFilter(0, 500, 100_000));
     }
 
     public void testSearchUsesWrappedFieldView() throws IOException {

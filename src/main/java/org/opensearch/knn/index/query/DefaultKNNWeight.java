@@ -12,6 +12,7 @@ import org.apache.lucene.index.SegmentReader;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.util.Version;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.codec.util.KNNCodecUtil;
@@ -38,6 +39,9 @@ import static org.opensearch.knn.plugin.stats.KNNCounter.GRAPH_QUERY_ERRORS;
  */
 @Log4j2
 public class DefaultKNNWeight extends KNNWeight {
+    // Approximate number of distances a filtered Faiss HNSW search computes per unit of ef_search
+    private static final int DISTANCES_PER_EF_SEARCH = 10;
+
     private final NativeMemoryCacheManager nativeMemoryCacheManager;
 
     public DefaultKNNWeight(KNNQuery query, float boost, Weight filterWeight) {
@@ -60,6 +64,15 @@ public class DefaultKNNWeight extends KNNWeight {
         final int cardinality,
         final int k
     ) throws IOException {
+        final boolean isFiltered = filterIdsBitSet != null && cardinality > 0;
+        // Faiss counts filtered out nodes toward ef_search, which native code raises to at least the k it is given. Asking
+        // for more results makes it search far enough to find k matching docs, and the collector keeps the best k.
+        final int annK = isFiltered ? raiseKForFilter(k, cardinality, reader.maxDoc()) : k;
+        if (isFiltered && isExactSearchCheaper(annK, cardinality)) {
+            // Fewer than k results make the caller fall back to exact search
+            return EMPTY_TOPDOCS;
+        }
+
         final List<String> engineFiles = KNNCodecUtil.getEngineFiles(
             knnEngine.getExtension(),
             knnQuery.getField(),
@@ -115,9 +128,6 @@ public class DefaultKNNWeight extends KNNWeight {
             }
             final int[] parentIds = getParentIdsArray(context);
             if (k > 0) {
-                // Faiss counts filtered out nodes toward ef_search, which native code raises to at least the k it is given.
-                // Asking for more results makes it search far enough to find k matching docs. The collector keeps the best k.
-                final int annK = cardinality > 0 ? raiseKForFilter(k, cardinality, reader.maxDoc()) : k;
                 if (knnQuery.getVectorDataType() == VectorDataType.BINARY
                     || quantizedVector != null && quantizationService.getVectorDataTypeForTransfer(fieldInfo) == VectorDataType.BINARY) {
                     results = JNIService.queryBinaryIndex(
@@ -176,6 +186,22 @@ public class DefaultKNNWeight extends KNNWeight {
         TopDocs topDocs = collector.topDocs();
         addExplainIfRequired(results, knnEngine, spaceType);
         return topDocs;
+    }
+
+    /**
+     * The k for which a filtered search is expected to visit k matching docs: k / (fraction of docs that match), capped
+     * at the number of matching docs.
+     */
+    static int raiseKForFilter(final int k, final int cardinality, final int maxDoc) {
+        return (int) Math.max(k, Math.min(Math.ceilDiv((long) k * maxDoc, (long) cardinality), cardinality));
+    }
+
+    private boolean isExactSearchCheaper(final int annK, final int cardinality) {
+        final String indexName = knnQuery.getIndexName();
+        return (long) annK * DISTANCES_PER_EF_SEARCH > cardinality
+            // Respect the index settings that ask for ANN search
+            && KNNSettings.getFilteredExactSearchThreshold(indexName) == KNNSettings.ADVANCED_FILTERED_EXACT_SEARCH_THRESHOLD_DEFAULT_VALUE
+            && KNNSettings.isKnnIndexFaissEfficientFilterExactSearchDisabled(indexName) == false;
     }
 
     /**

@@ -679,7 +679,7 @@ public class ExplainTests extends KNNWeightTestCase {
     }
 
     @SneakyThrows
-    public void testANNWithFilterQuery_whenFilteredAnnCostlierThanExact() {
+    public void testANNWithFilterQuery_whenExactSearchIsCheaper_thenFallsBackToExactSearch() {
         KNNWeight.initialize(mock(ModelDao.class));
         knnSettingsMockedStatic.when(() -> KNNSettings.getFilteredExactSearchThreshold(INDEX_NAME)).thenReturn(-1);
         final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
@@ -702,9 +702,18 @@ public class ExplainTests extends KNNWeightTestCase {
             score,
             ANN_SEARCH,
             EXACT_SEARCH,
-            "since it is estimated to be cheaper than filtered ANN search for filteredIds = 6"
+            "since the number of documents returned are less than K = 1"
         );
         jniServiceMockedStatic.verifyNoInteractions();
+
+        // With exact search disabled, the ANN search has to run
+        knnSettingsMockedStatic.when(() -> KNNSettings.isKnnIndexFaissEfficientFilterExactSearchDisabled(INDEX_NAME)).thenReturn(true);
+        jniServiceMockedStatic.when(() -> JNIService.queryIndex(anyLong(), any(), anyInt(), any(), any(), any(), anyInt(), any()))
+            .thenReturn(getFilteredKNNQueryResults());
+        assertEquals(
+            PerLeafResult.SearchMode.APPROXIMATE_SEARCH,
+            new DefaultKNNWeight(query, 1.0f, filterQueryWeight).searchLeaf(leafReaderContext, 1).getSearchMode()
+        );
     }
 
     @SneakyThrows
