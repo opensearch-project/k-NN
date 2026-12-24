@@ -986,6 +986,84 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         }
     }
 
+    public void testDoToQuery_whenMemoryOptimizedAndMappingHasEfSearch_thenQueryCarriesIt() {
+        assertEquals(Map.of("ef_search", 128), doToQueryWithEfSearch(mappingConfigWithEfSearch(128), null, true).getMethodParameters());
+        assertEquals(Map.of("ef_search", 128), doToQueryWithEfSearch(mappingConfigWithEfSearch(128), Map.of(), true).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndQueryHasEfSearch_thenQueryValueWins() {
+        assertEquals(
+            HNSW_METHOD_PARAMS,
+            doToQueryWithEfSearch(mappingConfigWithEfSearch(128), HNSW_METHOD_PARAMS, true).getMethodParameters()
+        );
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndMappingHasNoEfSearch_thenMethodParametersUnchanged() {
+        assertNull(doToQueryWithEfSearch(mappingConfigWithEfSearch(null), null, true).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenNotMemoryOptimized_thenMappingEfSearchNotCarried() {
+        // The native engine reads the mapping's ef_search from the graph file
+        assertNull(doToQueryWithEfSearch(mappingConfigWithEfSearch(128), null, false).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndFromModel_thenModelEfSearchNotCarried() {
+        // A model's stored ef_search may be a default, so it must not override index.knn.algo_param.ef_search
+        final String modelId = "test-model-id";
+        final ModelMetadata modelMetadata = mock(ModelMetadata.class);
+        when(modelMetadata.getKnnEngine()).thenReturn(KNNEngine.FAISS);
+        when(modelMetadata.getSpaceType()).thenReturn(SpaceType.L2);
+        when(modelMetadata.getState()).thenReturn(ModelState.CREATED);
+        when(modelMetadata.getMethodComponentContext()).thenReturn(
+            new MethodComponentContext(org.opensearch.knn.common.KNNConstants.METHOD_HNSW, Map.of("ef_search", 100))
+        );
+        when(modelMetadata.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        final ModelDao modelDao = mock(ModelDao.class);
+        when(modelDao.getMetadata(modelId)).thenReturn(modelMetadata);
+        KNNQueryBuilder.initialize(modelDao);
+
+        assertNull(doToQueryWithEfSearch(getMappingConfigForModelMapping(modelId, 4), null, true).getMethodParameters());
+    }
+
+    private static KNNMappingConfig mappingConfigWithEfSearch(final Integer efSearch) {
+        final MethodComponentContext methodComponentContext = new MethodComponentContext(
+            org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+            efSearch == null ? Map.of() : Map.of("ef_search", efSearch)
+        );
+        return getMappingConfigForMethodMapping(new KNNMethodContext(KNNEngine.FAISS, SpaceType.L2, methodComponentContext), 4);
+    }
+
+    private KNNQuery doToQueryWithEfSearch(
+        final KNNMappingConfig mappingConfig,
+        final Map<String, ?> queryMethodParameters,
+        final boolean memoryOptimizedSearchEnabled
+    ) {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any()))
+                .thenReturn(memoryOptimizedSearchEnabled);
+            final KNNVectorFieldType fieldType = mock(KNNVectorFieldType.class);
+            when(fieldType.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(fieldType.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(fieldType.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+            when(fieldType.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            when(fieldType.getKnnMappingConfig()).thenReturn(mappingConfig);
+            final QueryShardContext context = mock(QueryShardContext.class);
+            when(context.index()).thenReturn(new Index("dummy", "dummy"));
+            when(context.fieldMapper(FIELD_NAME)).thenReturn(fieldType);
+
+            final KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
+                .fieldName(FIELD_NAME)
+                .vector(QUERY_VECTOR)
+                .k(K)
+                .methodParameters(queryMethodParameters)
+                .build();
+            final Query query = knnQueryBuilder.doToQuery(context);
+            // The builder is serialized and compared, so it must keep what the user sent
+            assertEquals(queryMethodParameters, knnQueryBuilder.getMethodParameters());
+            return query instanceof NativeEngineKnnVectorQuery nativeQuery ? nativeQuery.getKnnQuery() : (KNNQuery) query;
+        }
+    }
+
     @SneakyThrows
     public void testDoToQuery_FromModel() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
