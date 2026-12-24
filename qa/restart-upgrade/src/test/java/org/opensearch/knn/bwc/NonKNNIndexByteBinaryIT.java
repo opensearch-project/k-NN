@@ -120,17 +120,6 @@ public class NonKNNIndexByteBinaryIT extends AbstractRestartUpgradeTestCase {
         return Settings.builder().put(NUMBER_OF_SHARDS, 1).put(NUMBER_OF_REPLICAS, 0).build();
     }
 
-    private boolean isOldClusterBetween(Version fromInclusive, Version toExclusive) {
-        String bwcVersion = getBWCVersion().map(v -> v.replace("-SNAPSHOT", "")).orElse(null);
-        if (bwcVersion != null
-            && Version.fromString(bwcVersion).onOrAfter(fromInclusive)
-            && Version.fromString(bwcVersion).before(toExclusive)) {
-            return true;
-        }
-        logger.info("Skipping test, it needs an old cluster in [{}, {}), got {}", fromInclusive, toExclusive, bwcVersion);
-        return false;
-    }
-
     // Same vectors as addKNNByteDocs
     private static List<Integer> byteVector(int docId) {
         List<Integer> vector = new ArrayList<>();
