@@ -18,8 +18,10 @@ import org.opensearch.common.network.NetworkModule;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.unit.ByteSizeValue;
 import org.opensearch.env.Environment;
+import org.opensearch.index.IndexModule;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
+import org.opensearch.knn.index.store.DirectIOReadProfile;
 import org.opensearch.knn.plugin.KNNPlugin;
 import org.opensearch.node.MockNode;
 import org.opensearch.node.Node;
@@ -261,6 +263,25 @@ public class KNNSettingsTests extends KNNTestCase {
     }
 
     @SneakyThrows
+    public void testIsWarmIndex_thenFollowsIndexWarmSetting() {
+        final String warmIndexName = INDEX_NAME + "-warm";
+        Node mockNode = createMockNode(Collections.emptyMap());
+        mockNode.start();
+        ClusterService clusterService = mockNode.injector().getInstance(ClusterService.class);
+        mockNode.client().admin().cluster().state(new ClusterStateRequest()).actionGet();
+        mockNode.client().admin().indices().create(new CreateIndexRequest(INDEX_NAME)).actionGet();
+        final Settings warmSettings = Settings.builder().put(IndexModule.IS_WARM_INDEX_SETTING.getKey(), true).build();
+        mockNode.client().admin().indices().create(new CreateIndexRequest(warmIndexName, warmSettings)).actionGet();
+        KNNSettings.state().setClusterService(clusterService);
+
+        boolean plainIndexIsWarm = KNNSettings.isWarmIndex(INDEX_NAME);
+        boolean warmIndexIsWarm = KNNSettings.isWarmIndex(warmIndexName);
+        mockNode.close();
+        assertFalse(plainIndexIsWarm);
+        assertTrue(warmIndexIsWarm);
+    }
+
+    @SneakyThrows
     public void testGetFaissAVX2DisabledSettingValueFromConfig_enableSetting_thenValidateAndSucceed() {
         boolean expectedKNNFaissAVX2Disabled = true;
         Node mockNode = createMockNode(Map.of(KNNSettings.KNN_FAISS_AVX2_DISABLED, expectedKNNFaissAVX2Disabled));
@@ -391,6 +412,66 @@ public class KNNSettingsTests extends KNNTestCase {
             () -> KNNSettings.INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_SETTING.get(
                 Settings.builder().put(KNNSettings.INDEX_KNN_DIRECT_IO_RESCORE_ENABLED, "not-a-boolean").build()
             )
+        );
+    }
+
+    public void testDirectIORescoreReadProfileDefaultsToOps() {
+        assertEquals(DirectIOReadProfile.OPS, KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_DEFAULT_VALUE);
+        assertEquals(DirectIOReadProfile.OPS, KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.getDefault(Settings.EMPTY));
+        // KNNTestCase gives KNNSettings a cluster service with empty node settings.
+        assertEquals(DirectIOReadProfile.OPS, KNNSettings.getDirectIORescoreReadProfile());
+    }
+
+    @SneakyThrows
+    public void testDirectIORescoreReadProfileIsReadFromTheNodeSettings() {
+        Node mockNode = createMockNode(Map.of(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE, "bytes"));
+        mockNode.start();
+        ClusterService clusterService = mockNode.injector().getInstance(ClusterService.class);
+        KNNSettings.state().setClusterService(clusterService);
+        DirectIOReadProfile readProfile = KNNSettings.getDirectIORescoreReadProfile();
+        mockNode.close();
+        assertEquals(DirectIOReadProfile.BYTES, readProfile);
+    }
+
+    public void testDirectIORescoreReadProfileRejectsAnUnknownValueNamingBoth() {
+        for (String value : List.of("ops", "bytes")) {
+            assertEquals(
+                value,
+                KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.get(
+                    Settings.builder().put(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE, value).build()
+                ).getValue()
+            );
+        }
+        for (String value : List.of("blocks", "OPS", "")) {
+            IllegalArgumentException e = expectThrows(
+                IllegalArgumentException.class,
+                () -> KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.get(
+                    Settings.builder().put(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE, value).build()
+                )
+            );
+            assertTrue(e.getMessage(), e.getMessage().contains("ops"));
+            assertTrue(e.getMessage(), e.getMessage().contains("bytes"));
+        }
+    }
+
+    public void testDirectIORescoreReadProfileIsARegisteredNodeSettingThatIsNotDynamic() {
+        assertEquals("knn.direct_io.rescore.read_profile", KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.getKey());
+        assertTrue(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.hasNodeScope());
+        assertFalse(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING.isDynamic());
+        assertTrue(
+            "the key must be registered, or a node could not start with it",
+            new KNNPlugin().getSettings().contains(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING)
+        );
+    }
+
+    public void testExcludeVectorsFromSourceDefaultsToTrueAndIsRegisteredAsDynamicClusterSetting() {
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE);
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.getDefault(Settings.EMPTY));
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.hasNodeScope());
+        assertTrue(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING.isDynamic());
+        assertTrue(
+            "the key must be registered, or the cluster could not carry it",
+            new KNNPlugin().getSettings().contains(KNNSettings.KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING)
         );
     }
 }
