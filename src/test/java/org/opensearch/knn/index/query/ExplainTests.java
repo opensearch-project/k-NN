@@ -679,6 +679,42 @@ public class ExplainTests extends KNNWeightTestCase {
     }
 
     @SneakyThrows
+    public void testANNWithFilterQuery_whenFilteredAnnCostlierThanExact() {
+        KNNWeight.initialize(mock(ModelDao.class));
+        knnSettingsMockedStatic.when(() -> KNNSettings.getFilteredExactSearchThreshold(INDEX_NAME)).thenReturn(-1);
+        final int[] filterDocIds = new int[] { 0, 1, 2, 3, 4, 5 };
+        // 6 filtered docs * 400000 dimensions is above MAX_DISTANCE_COMPUTATIONS, so only the ef_search rule applies
+        final float[] vector = new float[400_000];
+        final Map<String, String> attributesMap = Map.of(
+            KNN_ENGINE,
+            KNNEngine.FAISS.getName(),
+            SPACE_TYPE,
+            SpaceType.L2.name(),
+            PARAMETERS,
+            "{\"name\":\"hnsw\",\"parameters\":{\"ef_search\":100}}"
+        );
+        setupTest(filterDocIds, attributesMap, 100, SpaceType.L2, true, null, vector, null);
+
+        final KNNQuery query = new KNNQuery(FIELD_NAME, vector, 1, INDEX_NAME, FILTER_QUERY, null, null);
+        query.setExplain(true);
+        final KNNWeight knnWeight = new DefaultKNNWeight(query, 1.0f, filterQueryWeight);
+        final KNNScorer knnScorer = (KNNScorer) knnWeight.scorer(leafReaderContext);
+        knnWeight.getKnnExplanation().addKnnScorer(leafReaderContext, knnScorer);
+        final int docId = knnScorer.iterator().nextDoc();
+        assertNotEquals(NO_MORE_DOCS, docId);
+        final float score = knnScorer.score();
+
+        assertExplanation(
+            knnWeight.explain(leafReaderContext, docId, score),
+            score,
+            ANN_SEARCH,
+            EXACT_SEARCH,
+            "is estimated to compute more distances than the number of filteredIds = 6"
+        );
+        jniServiceMockedStatic.verifyNoInteractions();
+    }
+
+    @SneakyThrows
     public void testANNWithFilterQuery_whenFilterIdLessThanK() {
         ModelDao modelDao = mock(ModelDao.class);
         KNNWeight.initialize(modelDao);

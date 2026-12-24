@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Reject the deprecated nmslib engine for new indices when it is set with the top-level `engine` mapping parameter and no `method` block [#3734](https://github.com/opensearch-project/k-NN/issues/3734)
 * Load pre-2.17 non-k-NN indices with a non-float `knn_vector` field and no method by routing them to the flat (doc-values only) mapper instead of the legacy NMSLIB hnsw path [#3643](https://github.com/opensearch-project/k-NN/issues/3643)
 * Return a non-matching explanation from `KNNWeight.explain()` for documents that are not nearest neighbors [#3480](https://github.com/opensearch-project/k-NN/pull/3480)
+* Raise `ef_search` for filtered Faiss HNSW queries when memory-optimized search is off, so a filter that matches a small part of the index no longer lowers recall, and use exact search when it would be cheaper [#3606](https://github.com/opensearch-project/k-NN/issues/3606)
 
 ### Refactoring
 
