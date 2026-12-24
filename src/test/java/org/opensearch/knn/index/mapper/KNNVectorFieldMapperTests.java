@@ -31,6 +31,7 @@ import org.opensearch.core.common.Strings;
 import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexSettings;
@@ -64,6 +65,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -84,6 +86,7 @@ import static org.opensearch.knn.common.KNNConstants.METHOD_FLAT;
 import static org.opensearch.knn.common.KNNConstants.METHOD_HNSW;
 import static org.opensearch.knn.common.KNNConstants.METHOD_IVF;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_CONSTRUCTION;
+import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_SEARCH;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_M;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_SPACE_TYPE;
 import static org.opensearch.knn.common.KNNConstants.MODEL_ID;
@@ -3281,6 +3284,47 @@ public class KNNVectorFieldMapperTests extends KNNTestCase {
         );
         assertEquals(CompressionLevel.x1, builder.getKnnMethodConfigContext().getCompressionLevel());
         assertFalse(builder.getOriginalParameters().isLegacyMapping());
+    }
+
+    @SneakyThrows
+    public void testTypeParser_whenEfSearchNotInMapping_thenResolvedContextLeavesItUnset() {
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, true).build();
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> mock(ModelDao.class));
+        for (Integer efSearch : new Integer[] { null, 128 }) {
+            XContentBuilder mapping = XContentFactory.jsonBuilder()
+                .startObject()
+                .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+                .field(DIMENSION_FIELD_NAME, 16)
+                .startObject(KNN_METHOD)
+                .field(NAME, METHOD_HNSW)
+                .field(KNN_ENGINE, KNNEngine.FAISS.getName())
+                .startObject(PARAMETERS);
+            if (efSearch != null) {
+                mapping.field(METHOD_PARAMETER_EF_SEARCH, efSearch);
+            }
+            mapping.endObject().endObject().endObject();
+            KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+                TEST_FIELD_NAME,
+                xContentBuilderToMap(mapping),
+                buildParserContext(TEST_INDEX_NAME, settings)
+            );
+            KNNVectorFieldMapper mapper = builder.build(new Mapper.BuilderContext(settings, new ContentPath()));
+            KNNMappingConfig config = mapper.fieldType().getKnnMappingConfig();
+
+            // Memory-optimized search must tell an ef_search set in the mapping from the default
+            assertEquals(
+                efSearch,
+                config.getKnnMethodContext().get().getMethodComponentContext().getParameters().get(METHOD_PARAMETER_EF_SEARCH)
+            );
+            // The build parameters still get the default
+            Map<?, ?> buildParams = (Map<?, ?>) config.getKnnLibraryIndexingContext().getLibraryParameters().get(PARAMETERS);
+            assertEquals(efSearch != null ? efSearch : Integer.valueOf(100), buildParams.get(METHOD_PARAMETER_EF_SEARCH));
+            // The default is never serialized into the mapping
+            XContentBuilder serialized = XContentFactory.jsonBuilder().startObject();
+            mapper.toXContent(serialized, ToXContent.EMPTY_PARAMS);
+            serialized.endObject();
+            assertEquals(efSearch != null, serialized.toString().contains(METHOD_PARAMETER_EF_SEARCH));
+        }
     }
 
     @SneakyThrows

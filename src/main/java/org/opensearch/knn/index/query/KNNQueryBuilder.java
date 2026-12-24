@@ -54,6 +54,7 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -593,6 +594,10 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
             throw new IllegalArgumentException(String.format(Locale.ROOT, "Engine [%s] does not support filters", knnEngine));
         }
 
+        // Radial search on quantized fields also uses ef_search, in its top-k first pass (RNNQueryFactory)
+        final Map<String, ?> searchMethodParameters = memoryOptimizedSearchEnabled
+            ? withMappingEfSearch(methodParameters, knnMappingConfig)
+            : methodParameters;
         if (k != null && k != 0) {
             KNNQueryFactory.CreateQueryRequest createQueryRequest = KNNQueryFactory.CreateQueryRequest.builder()
                 .knnEngine(knnEngine)
@@ -603,7 +608,7 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
                 .byteVector(getByteVectorForCreatingQueryRequest(vectorDataType, byteVector))
                 .vectorDataType(vectorDataType)
                 .k(this.k)
-                .methodParameters(this.methodParameters)
+                .methodParameters(searchMethodParameters)
                 .filter(this.filter)
                 .context(context)
                 .rescoreContext(processedRescoreContext)
@@ -623,7 +628,7 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
                 .vectorDataType(vectorDataType)
                 .vectorFieldType(knnVectorFieldType)
                 .radius(radius)
-                .methodParameters(this.methodParameters)
+                .methodParameters(searchMethodParameters)
                 .filter(this.filter)
                 .context(context)
                 .size(this.size)
@@ -634,6 +639,28 @@ public class KNNQueryBuilder extends AbstractQueryBuilder<KNNQueryBuilder> imple
             return RNNQueryFactory.create(createQueryRequest);
         }
         throw new IllegalArgumentException(String.format(Locale.ROOT, "[%s] requires k or distance or score to be set", NAME));
+    }
+
+    /**
+     * Memory-optimized search takes ef_search from the query, else from index.knn.algo_param.ef_search or its default.
+     * The native engine instead uses the mapping's method.parameters.ef_search, which is stored in the graph file. When
+     * the query sets no ef_search, carry the mapping's value on the query so memory-optimized search honors it too.
+     */
+    private static Map<String, ?> withMappingEfSearch(final Map<String, ?> methodParameters, final KNNMappingConfig knnMappingConfig) {
+        if (methodParameters != null && methodParameters.containsKey(METHOD_PARAMETER_EF_SEARCH)) {
+            return methodParameters;
+        }
+        // The resolver leaves ef_search unset unless the mapping sets it (AbstractMethodResolver#resolveMethodParams).
+        // Model metadata is not read: models trained before that change have the default stored as if the user set it.
+        final Object mappingEfSearch = knnMappingConfig.getKnnMethodContext()
+            .map(methodContext -> methodContext.getMethodComponentContext().getParameters().get(METHOD_PARAMETER_EF_SEARCH))
+            .orElse(null);
+        if (mappingEfSearch == null) {
+            return methodParameters;
+        }
+        final Map<String, Object> withEfSearch = methodParameters == null ? new HashMap<>() : new HashMap<>(methodParameters);
+        withEfSearch.put(METHOD_PARAMETER_EF_SEARCH, mappingEfSearch);
+        return withEfSearch;
     }
 
     private QueryConfigFromMapping getQueryConfig(final KNNMappingConfig knnMappingConfig, final KNNVectorFieldType knnVectorFieldType) {
