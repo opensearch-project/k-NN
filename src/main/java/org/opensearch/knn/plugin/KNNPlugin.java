@@ -7,6 +7,7 @@ package org.opensearch.knn.plugin;
 
 import com.google.common.collect.ImmutableList;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.Version;
 import org.opensearch.cluster.NamedDiff;
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.cluster.metadata.Metadata;
@@ -216,6 +217,9 @@ public class KNNPlugin extends Plugin
         RestoreListenerPlugin {
 
     public static final String LEGACY_KNN_BASE_URI = "/_opendistro/_knn";
+    // The first version that runs the model index operations as the plugin subject. A node on an earlier version has
+    // no privileges for that subject, so until every node is on this version the operations run as they did before.
+    private static final Version MINIMAL_VERSION_FOR_PLUGIN_SUBJECT = Version.V_3_11_0;
     public static final String KNN_BASE_URI = "/_plugins/_knn";
 
     private KNNStats knnStats;
@@ -286,7 +290,10 @@ public class KNNPlugin extends Plugin
         this.repositoriesServiceSupplier = repositoriesServiceSupplier;
         // The identity service assigns subjects after every plugin has built its components, so this
         // wrapper cannot execute anything until assignSubject has run.
-        this.pluginClient = new PluginClient(client);
+        this.pluginClient = new PluginClient(
+            client,
+            () -> KNNClusterUtil.instance().getClusterMinVersion().onOrAfter(MINIMAL_VERSION_FOR_PLUGIN_SUBJECT)
+        );
         Lucene99ScorerPatcher.installOnce();
 
         // Initialize Native Memory loading strategies

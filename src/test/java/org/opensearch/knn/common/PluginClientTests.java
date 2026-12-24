@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -106,6 +107,31 @@ public class PluginClientTests extends OpenSearchTestCase {
         assertNull("the caller's context must not reach the action", callerSeenByDelegate);
         assertEquals("the calling thread must get its context back", "set-by-caller", threadContext.getTransient(CALLER_TRANSIENT));
         assertNull("the subject's context must not stay on the calling thread", threadContext.getTransient(SUBJECT_TRANSIENT));
+    }
+
+    public void testRunsWithAnEmptyContextWhileANodeDoesNotSupportTheSubject() throws Exception {
+        AtomicBoolean everyNodeSupportsTheSubject = new AtomicBoolean(false);
+        pluginClient = new PluginClient(delegate, everyNodeSupportsTheSubject::get);
+        threadContext.putTransient(CALLER_TRANSIENT, "set-by-caller");
+        RecordingSubject subject = assignSubject();
+        AtomicReference<String> callerSeen = new AtomicReference<>("listener did not run");
+        pluginClient.execute(
+            DUMMY_ACTION,
+            new DummyRequest(),
+            ActionListener.wrap(r -> callerSeen.set(threadContext.getTransient(CALLER_TRANSIENT)), e -> {})
+        );
+
+        assertNull("the action must not run inside runAs", subjectSeenByDelegate);
+        assertNull("the caller's context must not reach the action", callerSeenByDelegate);
+        assertEquals(0, subject.runs());
+        assertEquals("the calling thread must get its context back", "set-by-caller", threadContext.getTransient(CALLER_TRANSIENT));
+        completeOnAnotherThread(listener -> listener.onResponse(new DummyResponse()));
+        assertEquals("set-by-caller", callerSeen.get());
+
+        everyNodeSupportsTheSubject.set(true);
+        pluginClient.execute(DUMMY_ACTION, new DummyRequest(), ActionListener.wrap(r -> {}, e -> {}));
+        assertEquals("the action must run inside runAs once every node supports it", "set-by-subject", subjectSeenByDelegate);
+        assertEquals(1, subject.runs());
     }
 
     public void testListenerSeesTheCallerContextAndNotTheSubjects() throws Exception {
@@ -259,9 +285,14 @@ public class PluginClientTests extends OpenSearchTestCase {
     private static class RecordingSubject implements PluginSubject {
 
         private final ThreadContext threadContext;
+        private final AtomicInteger runs = new AtomicInteger();
 
         RecordingSubject(ThreadContext threadContext) {
             this.threadContext = threadContext;
+        }
+
+        int runs() {
+            return runs.get();
         }
 
         @Override
@@ -271,6 +302,7 @@ public class PluginClientTests extends OpenSearchTestCase {
 
         @Override
         public <E extends Exception> void runAs(CheckedRunnable<E> runnable) throws E {
+            runs.incrementAndGet();
             try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
                 threadContext.putTransient(SUBJECT_TRANSIENT, "set-by-subject");
                 runnable.run();
