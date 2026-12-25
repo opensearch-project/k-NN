@@ -18,6 +18,7 @@ include ":qa"
 include ":qa:rolling-upgrade"
 include ":qa:restart-upgrade"
 include ":remote-index-build-client"
+include ":benchmarks"
 
 // The sandbox/ tree is excluded from the build graph unless -Pknn.sandbox.enabled=true (release builds
 // never pass the flag), see sandbox/README.md. Subprojects are enumerated explicitly so that a
