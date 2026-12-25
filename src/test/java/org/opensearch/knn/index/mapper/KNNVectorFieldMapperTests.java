@@ -31,6 +31,7 @@ import org.opensearch.core.common.Strings;
 import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexSettings;
@@ -64,6 +65,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -84,6 +86,7 @@ import static org.opensearch.knn.common.KNNConstants.METHOD_FLAT;
 import static org.opensearch.knn.common.KNNConstants.METHOD_HNSW;
 import static org.opensearch.knn.common.KNNConstants.METHOD_IVF;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_CONSTRUCTION;
+import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_EF_SEARCH;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_M;
 import static org.opensearch.knn.common.KNNConstants.METHOD_PARAMETER_SPACE_TYPE;
 import static org.opensearch.knn.common.KNNConstants.MODEL_ID;
@@ -2578,6 +2581,130 @@ public class KNNVectorFieldMapperTests extends KNNTestCase {
         assertTrue(knnVectorFieldMapper instanceof FlatVectorFieldMapper);
     }
 
+    public void testTypeParser_whenPre217ByteWithKNNDisabled_thenFlatMapper() throws IOException {
+        assertPre217NonKnnUsesFlatMapper(VectorDataType.BYTE);
+    }
+
+    public void testTypeParser_whenPre217BinaryWithKNNDisabled_thenFlatMapper() throws IOException {
+        // Same as the byte case: binary has no working legacy method path when index.knn is disabled.
+        assertPre217NonKnnUsesFlatMapper(VectorDataType.BINARY);
+    }
+
+    public void testTypeParser_whenPre217FloatWithKNNDisabled_thenEngineMapper() throws IOException {
+        ModelDao modelDao = mock(ModelDao.class);
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> modelDao);
+
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, false).build();
+
+        XContentBuilder xContentBuilder = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 4)
+            .field(VECTOR_DATA_TYPE_FIELD, VectorDataType.FLOAT.getValue())
+            .endObject();
+
+        KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            "test-field-name-1",
+            xContentBuilderToMap(xContentBuilder),
+            buildLegacyParserContext("test-index", settings, Version.V_2_15_0)
+        );
+
+        Mapper.BuilderContext builderContext = new Mapper.BuilderContext(settings, new ContentPath());
+        KNNVectorFieldMapper knnVectorFieldMapper = builder.build(builderContext);
+        assertTrue(knnVectorFieldMapper instanceof EngineFieldMapper);
+    }
+
+    private void assertPre217NonKnnUsesFlatMapper(VectorDataType vectorDataType) throws IOException {
+        ModelDao modelDao = mock(ModelDao.class);
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> modelDao);
+
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, false).build();
+
+        XContentBuilder xContentBuilder = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 8)
+            .field(VECTOR_DATA_TYPE_FIELD, vectorDataType.getValue())
+            .endObject();
+
+        KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            "test-field-name-1",
+            xContentBuilderToMap(xContentBuilder),
+            buildLegacyParserContext("test-index", settings, Version.V_2_15_0)
+        );
+
+        Mapper.BuilderContext builderContext = new Mapper.BuilderContext(settings, new ContentPath());
+        KNNVectorFieldMapper knnVectorFieldMapper = builder.build(builderContext);
+        assertTrue(knnVectorFieldMapper instanceof FlatVectorFieldMapper);
+        assertEquals(vectorDataType, knnVectorFieldMapper.fieldType().getVectorDataType());
+    }
+
+    public void testTypeParser_whenPre217ByteWithKNNSettingUnset_thenFlatMapper() throws IOException {
+        // The mapping from issue #3643: index.knn is not set at all, which also counts as a non-k-NN index.
+        ModelDao modelDao = mock(ModelDao.class);
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> modelDao);
+
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).build();
+
+        XContentBuilder xContentBuilder = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, 4)
+            .field(VECTOR_DATA_TYPE_FIELD, VectorDataType.BYTE.getValue())
+            .endObject();
+
+        KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            "test-field-name-1",
+            xContentBuilderToMap(xContentBuilder),
+            buildLegacyParserContext("test-index", settings, Version.V_2_11_0)
+        );
+
+        Mapper.BuilderContext builderContext = new Mapper.BuilderContext(settings, new ContentPath());
+        assertTrue(builder.build(builderContext) instanceof FlatVectorFieldMapper);
+    }
+
+    public void testTypeParser_whenPre217ByteWithMethodAndKNNDisabled_thenEngineMapper() throws IOException {
+        // Before 2.17, non-k-NN indices could set a method. Those fields must keep loading as before, not be routed
+        // to the flat path, which rejects a method.
+        assertPre217NonKnnWithMethodUsesEngineMapper(VectorDataType.BYTE, 4, "lucene", "l2");
+    }
+
+    public void testTypeParser_whenPre217BinaryWithMethodAndKNNDisabled_thenEngineMapper() throws IOException {
+        assertPre217NonKnnWithMethodUsesEngineMapper(VectorDataType.BINARY, 8, "faiss", "hamming");
+    }
+
+    private void assertPre217NonKnnWithMethodUsesEngineMapper(VectorDataType vectorDataType, int dimension, String engine, String spaceType)
+        throws IOException {
+        ModelDao modelDao = mock(ModelDao.class);
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> modelDao);
+
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, false).build();
+
+        XContentBuilder xContentBuilder = XContentFactory.jsonBuilder()
+            .startObject()
+            .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+            .field(DIMENSION_FIELD_NAME, dimension)
+            .field(VECTOR_DATA_TYPE_FIELD, vectorDataType.getValue())
+            .startObject(KNN_METHOD)
+            .field(NAME, METHOD_HNSW)
+            .field(KNN_ENGINE, engine)
+            .field(METHOD_PARAMETER_SPACE_TYPE, spaceType)
+            .endObject()
+            .endObject();
+
+        KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+            "test-field-name-1",
+            xContentBuilderToMap(xContentBuilder),
+            buildLegacyParserContext("test-index", settings, Version.V_2_16_0)
+        );
+
+        Mapper.BuilderContext builderContext = new Mapper.BuilderContext(settings, new ContentPath());
+        KNNVectorFieldMapper knnVectorFieldMapper = builder.build(builderContext);
+        assertTrue(knnVectorFieldMapper instanceof EngineFieldMapper);
+        assertEquals(vectorDataType, knnVectorFieldMapper.fieldType().getVectorDataType());
+        assertEquals(engine, knnVectorFieldMapper.fieldType().getKnnMappingConfig().getKnnMethodContext().get().getKnnEngine().getName());
+    }
+
     public void testTypeParser_whenBinaryWithLegacyKNNEnabled_thenValid() throws IOException {
         // Check legacy is picked up if model context and method context are not set
         ModelDao modelDao = mock(ModelDao.class);
@@ -3368,6 +3495,47 @@ public class KNNVectorFieldMapperTests extends KNNTestCase {
         );
         assertEquals(CompressionLevel.x1, builder.getKnnMethodConfigContext().getCompressionLevel());
         assertFalse(builder.getOriginalParameters().isLegacyMapping());
+    }
+
+    @SneakyThrows
+    public void testTypeParser_whenEfSearchNotInMapping_thenResolvedContextLeavesItUnset() {
+        Settings settings = Settings.builder().put(settings(CURRENT).build()).put(KNN_INDEX, true).build();
+        KNNVectorFieldMapper.TypeParser typeParser = new KNNVectorFieldMapper.TypeParser(() -> mock(ModelDao.class));
+        for (Integer efSearch : new Integer[] { null, 128 }) {
+            XContentBuilder mapping = XContentFactory.jsonBuilder()
+                .startObject()
+                .field(TYPE_FIELD_NAME, KNN_VECTOR_TYPE)
+                .field(DIMENSION_FIELD_NAME, 16)
+                .startObject(KNN_METHOD)
+                .field(NAME, METHOD_HNSW)
+                .field(KNN_ENGINE, KNNEngine.FAISS.getName())
+                .startObject(PARAMETERS);
+            if (efSearch != null) {
+                mapping.field(METHOD_PARAMETER_EF_SEARCH, efSearch);
+            }
+            mapping.endObject().endObject().endObject();
+            KNNVectorFieldMapper.Builder builder = (KNNVectorFieldMapper.Builder) typeParser.parse(
+                TEST_FIELD_NAME,
+                xContentBuilderToMap(mapping),
+                buildParserContext(TEST_INDEX_NAME, settings)
+            );
+            KNNVectorFieldMapper mapper = builder.build(new Mapper.BuilderContext(settings, new ContentPath()));
+            KNNMappingConfig config = mapper.fieldType().getKnnMappingConfig();
+
+            // Memory-optimized search must tell an ef_search set in the mapping from the default
+            assertEquals(
+                efSearch,
+                config.getKnnMethodContext().get().getMethodComponentContext().getParameters().get(METHOD_PARAMETER_EF_SEARCH)
+            );
+            // The build parameters still get the default
+            Map<?, ?> buildParams = (Map<?, ?>) config.getKnnLibraryIndexingContext().getLibraryParameters().get(PARAMETERS);
+            assertEquals(efSearch != null ? efSearch : Integer.valueOf(100), buildParams.get(METHOD_PARAMETER_EF_SEARCH));
+            // The default is never serialized into the mapping
+            XContentBuilder serialized = XContentFactory.jsonBuilder().startObject();
+            mapper.toXContent(serialized, ToXContent.EMPTY_PARAMS);
+            serialized.endObject();
+            assertEquals(efSearch != null, serialized.toString().contains(METHOD_PARAMETER_EF_SEARCH));
+        }
     }
 
     @SneakyThrows

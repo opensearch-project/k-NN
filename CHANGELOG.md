@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Support multi-layer CAGRA HNSW graphs (`base_level_only=false`) in memory-optimized search, and fix an off-by-one in `numLevels` that skipped the top level of Faiss HNSW graphs [#3675](https://github.com/opensearch-project/k-NN/issues/3675)
 * Add `knn.search.exclude_vectors_from_source.enabled` cluster setting as a kill switch for the default `knn_vector` `_source` excludes [#3729](https://github.com/opensearch-project/k-NN/pull/3729)
 * Read prefetched ranges of Direct I/O vector data on a new read pool [#3730](https://github.com/opensearch-project/k-NN/pull/3730)
+* Add a node setting to read fewer bytes of Direct I/O vector data [#3749](https://github.com/opensearch-project/k-NN/issues/3749)
 * Use memory-optimized search for eligible Faiss fields on warm indices (`index.warm: true`), so warm shards read only the graph blocks a search touches instead of loading the whole graph into native memory [#3750](https://github.com/opensearch-project/k-NN/pull/3750)
 
 ### Maintenance
@@ -29,11 +30,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Re-apply the AVX512 SPR FP16 bulk similarity chunked prefetch from #3341, lost in #3190 [#3732](https://github.com/opensearch-project/k-NN/pull/3732)
 * Fix native scoring reading vectors from the wrong address when a field's vector data spans more than one mmap chunk [#3728](https://github.com/opensearch-project/k-NN/pull/3728)
 * Fix memory-optimized search losing the exhausted search budget signal when ANN returns no hits [#3709](https://github.com/opensearch-project/k-NN/pull/3709)
+* Honor the mapping's `method.parameters.ef_search` in memory-optimized search when the query sets none, ahead of `index.knn.algo_param.ef_search` [#3770](https://github.com/opensearch-project/k-NN/pull/3770)
 * Stop printing "JNIEnv not found" to stderr from Faiss OpenMP worker threads during native index builds [#3708](https://github.com/opensearch-project/k-NN/pull/3708)
 * Fix NullPointerException in nested exact search when a segment has no vector scorer [#3703](https://github.com/opensearch-project/k-NN/pull/3703)
 * Raise `ef_search` to at least `k` for Faiss HNSW queries when memory-optimized search is off, so queries with `k` larger than `ef_search` no longer explore only `ef_search` candidates [#3705](https://github.com/opensearch-project/k-NN/issues/3705)
 * Fix model ids that can't be deleted or trained again after restoring a model index snapshot taken while models were being trained or deleted [#3664](https://github.com/opensearch-project/k-NN/pull/3664)
 * Reject the deprecated nmslib engine for new indices when it is set with the top-level `engine` mapping parameter and no `method` block [#3734](https://github.com/opensearch-project/k-NN/issues/3734)
+* Load pre-2.17 non-k-NN indices with a non-float `knn_vector` field and no method by routing them to the flat (doc-values only) mapper instead of the legacy NMSLIB hnsw path [#3643](https://github.com/opensearch-project/k-NN/issues/3643)
+* Return a non-matching explanation from `KNNWeight.explain()` for documents that are not nearest neighbors [#3480](https://github.com/opensearch-project/k-NN/pull/3480)
 * Fix missing `_routing` on legacy derived source segments (KNN9120) during by-query operations [#3399](https://github.com/opensearch-project/k-NN/pull/3399)
 
 ### Refactoring

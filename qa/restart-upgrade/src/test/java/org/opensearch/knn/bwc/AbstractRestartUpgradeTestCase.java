@@ -6,6 +6,7 @@
 package org.opensearch.knn.bwc;
 
 import org.junit.Before;
+import org.opensearch.Version;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.knn.KNNRestTestCase;
 import org.opensearch.test.rest.OpenSearchRestTestCase;
@@ -64,6 +65,21 @@ public abstract class AbstractRestartUpgradeTestCase extends KNNRestTestCase {
     @Override
     protected final Optional<String> getBWCVersion() {
         return Optional.ofNullable(System.getProperty(BWC_VERSION, null));
+    }
+
+    /**
+     * Whether the old cluster's version is in [fromInclusive, toExclusive). Tests that only apply to some old versions can
+     * return early when this is false, in both the old and the upgraded cluster run.
+     */
+    protected final boolean isOldClusterBetween(Version fromInclusive, Version toExclusive) {
+        String bwcVersion = getBWCVersion().map(v -> v.replace("-SNAPSHOT", "")).orElse(null);
+        if (bwcVersion != null
+            && Version.fromString(bwcVersion).onOrAfter(fromInclusive)
+            && Version.fromString(bwcVersion).before(toExclusive)) {
+            return true;
+        }
+        logger.info("Skipping test, it needs an old cluster in [{}, {}), got {}", fromInclusive, toExclusive, bwcVersion);
+        return false;
     }
 
     @Override
