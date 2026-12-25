@@ -98,7 +98,6 @@ public class DerivedSourceIT extends DerivedSourceTestCase {
      * See https://github.com/opensearch-project/k-NN/issues/3395
      */
     @SneakyThrows
-    @ExpectRemoteBuildValidation
     public void testByQueryOperations_preserveRouting_forJoinChildWithVector() {
         final String indexName = "derived-join-routing-" + randomLowerCaseString();
         final String routing = "company-1";
