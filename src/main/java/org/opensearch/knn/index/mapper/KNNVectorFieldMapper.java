@@ -305,9 +305,13 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
                 );
             }
 
-            // return FlatVectorFieldMapper only for indices that are created on or after 2.17.0, for others, use
-            // EngineFieldMapper to maintain backwards compatibility.
-            if (originalParameters.getResolvedKnnMethodContext() == null && indexCreatedVersion.onOrAfter(Version.V_2_17_0)) {
+            // Build a FlatVectorFieldMapper only when the mapping resolved to no ANN method. Indices created on or
+            // after 2.17.0 take this path; pre-2.17.0 indices keep using EngineFieldMapper to maintain backwards
+            // compatibility, except for legacy non-float fields of non-k-NN indices, which never had a working legacy
+            // method path and are routed to the flat path by the type parser (see issue #3643). Pre-2.17.0 fields that
+            // set a method always resolve to one, so they don't reach this branch.
+            if (originalParameters.getResolvedKnnMethodContext() == null
+                && (indexCreatedVersion.onOrAfter(Version.V_2_17_0) || vectorDataType.getValue() != VectorDataType.FLOAT)) {
                 // Prior to 3.0.0, hasDocValues defaulted to false. However, FlatVectorFieldMapper requires
                 // hasDocValues to be true to maintain proper functionality for vector search operations.
                 // For indices created on or after 3.0.0, we automatically set hasDocValues to true if not
@@ -418,8 +422,9 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
 
             final boolean isKNNDisabled = isKNNDisabled(parserContext.getSettings());
 
-            // Check for flat configuration and validate only if index is created after 2.17
-            if (isKNNDisabled && parserContext.indexVersionCreated().onOrAfter(Version.V_2_17_0)) {
+            // A non-k-NN index (index.knn=false/unset) stores vectors only as doc values, with no ANN structure, so
+            // it maps to the flat path. Validate and route it there.
+            if (isKNNDisabled && isFlatMapping(builder, parserContext.indexVersionCreated())) {
                 validateFromFlat(builder);
             } else if (builder.modelId.get() != null) {
                 validateFromModel(builder);
@@ -446,7 +451,12 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
                 // it first tries to use the given one then tries to get it from index setting when the space type is UNDEFINED.
                 resolveKNNMethodComponents(builder, parserContext, resolvedSpaceType);
                 // Validate if the KNN engine is allowed for index creation
-                validateBlockedKNNEngine(builder.knnMethodContext.get(), parserContext.indexVersionCreated());
+                validateBlockedKNNEngine(
+                    builder.knnMethodContext.get(),
+                    builder.topLevelEngine.isConfigured(),
+                    builder.originalParameters.getResolvedKnnMethodContext().getKnnEngine(),
+                    parserContext.indexVersionCreated()
+                );
                 validateFromKNNMethod(builder);
             }
 
@@ -496,24 +506,45 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
         }
 
         /**
-         * Validates whether the provided KNN engine is allowed for index creation.
+         * Validates whether the KNN engine of the field is allowed for index creation.
          * If the engine is NMSLIB and the OpenSearch version is 3.0.0 or later,
          * it throws an IllegalArgumentException to prevent new index creation.
          *
-         * @param knnMethodContext The KNN method configuration that contains the engine type.
+         * <p>When the field has a "method" block, the engine is read from it. That covers an engine set inside
+         * "method" and a top-level "engine" combined with "method", since the resolved engine is set on the same
+         * method context. When there is no "method" block but the top-level "engine" parameter is set, the engine is
+         * only available as the resolved engine. That case is checked for indices created on or after
+         * {@link KNNConstants#TOP_LEVEL_ENGINE_RESTRICTION_VERSION}, so indices created earlier through that path
+         * still load.
+         *
+         * @param knnMethodContext The KNN method configuration from the mapping, or null if "method" is not set.
+         * @param isTopLevelEngineConfigured Whether the top-level "engine" parameter is set in the mapping.
+         * @param resolvedKNNEngine The engine resolved for the field, from the resolved method context.
          * @param indexVersionCreated The OpenSearch version when the index is being created.
          * @throws IllegalArgumentException if the engine is NMSLIB and version is 3.0.0 or later.
          */
-        private void validateBlockedKNNEngine(KNNMethodContext knnMethodContext, Version indexVersionCreated) {
-            if (knnMethodContext == null) return;
-            KNNEngine engine = knnMethodContext.getKnnEngine();
-            if (engine.isRestricted(indexVersionCreated)) {
+        private void validateBlockedKNNEngine(
+            KNNMethodContext knnMethodContext,
+            boolean isTopLevelEngineConfigured,
+            KNNEngine resolvedKNNEngine,
+            Version indexVersionCreated
+        ) {
+            final KNNEngine engine;
+            if (knnMethodContext != null) {
+                engine = knnMethodContext.getKnnEngine();
+            } else if (isTopLevelEngineConfigured && indexVersionCreated.onOrAfter(KNNConstants.TOP_LEVEL_ENGINE_RESTRICTION_VERSION)) {
+                engine = resolvedKNNEngine;
+            } else {
+                return;
+            }
+            if (engine != null && engine.isRestricted(indexVersionCreated)) {
                 throw new IllegalArgumentException(
-                    engine.getName()
-                        + " engine is deprecated in OpenSearch "
-                        + " and cannot be used for new index creation in OpenSearch from  "
-                        + engine.getRestrictedFromVersion()
-                        + "."
+                    String.format(
+                        Locale.ROOT,
+                        "%s engine is deprecated and cannot be used for new index creation in OpenSearch from %s.",
+                        engine.getName(),
+                        engine.getRestrictedFromVersion()
+                    )
                 );
             }
         }
@@ -630,6 +661,22 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
         private boolean isKNNDisabled(Settings settings) {
             boolean isSettingPresent = KNNSettings.IS_KNN_INDEX_SETTING.exists(settings);
             return !isSettingPresent || !KNNSettings.IS_KNN_INDEX_SETTING.get(settings);
+        }
+
+        /**
+         * Whether a field of a non-k-NN index (index.knn=false/unset) takes the flat path.
+         *
+         * <p>From 2.17.0, non-k-NN indices can't set a method or model, so every field is flat. Before 2.17.0, a
+         * method or model_id was accepted on non-k-NN indices, and those fields must keep their existing path (see
+         * #2315). Only legacy fields (no method, model, mode or compression) with a non-float data type are routed to
+         * the flat path: the legacy default method (NMSLIB hnsw) only supports float, and these fields were only ever
+         * stored as doc values (see #3643).
+         */
+        private boolean isFlatMapping(KNNVectorFieldMapper.Builder builder, Version indexVersionCreated) {
+            if (indexVersionCreated.onOrAfter(Version.V_2_17_0)) {
+                return true;
+            }
+            return builder.originalParameters.isLegacyMapping() && builder.vectorDataType.getValue() != VectorDataType.FLOAT;
         }
 
         private void setSpaceType(final KNNMethodContext knnMethodContext, final SpaceType spaceType) {

@@ -7,6 +7,11 @@ package org.opensearch.remoteindexbuild.client;
 
 import org.apache.hc.client5.http.impl.DefaultHttpRequestRetryStrategy;
 import org.apache.hc.core5.http.ConnectionClosedException;
+import org.apache.hc.core5.http.HttpRequest;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.Method;
+import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http.protocol.HttpCoreContext;
 import org.apache.hc.core5.util.TimeValue;
 
 import javax.net.ssl.SSLException;
@@ -59,5 +64,19 @@ public class RemoteIndexHTTPClientRetryStrategy extends DefaultHttpRequestRetryS
             ),
             retryableCodes
         );
+    }
+
+    /**
+     * Status polls (GET) that get throttled are not retried here: the poller backs off and polls again, so a blind
+     * retry would only add a second throttled request and block inside {@code execute} for the server's Retry-After.
+     * Build submissions (POST) keep the default retry behaviour.
+     */
+    @Override
+    public boolean retryRequest(HttpResponse response, int execCount, HttpContext context) {
+        HttpRequest request = HttpCoreContext.cast(context).getRequest();
+        if (request != null && Method.GET.isSame(request.getMethod()) && RemoteIndexThrottledException.isThrottled(response.getCode())) {
+            return false;
+        }
+        return super.retryRequest(response, execCount, context);
     }
 }

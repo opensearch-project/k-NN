@@ -32,6 +32,7 @@ public enum KNNRemoteIndexBuildValue {
     BUILD_REQUEST_FAILURE_COUNT("build_request_failure_count"),
     STATUS_REQUEST_SUCCESS_COUNT("status_request_success_count"),
     STATUS_REQUEST_FAILURE_COUNT("status_request_failure_count"),
+    STATUS_REQUEST_THROTTLED_COUNT("status_request_throttled_count"),
     INDEX_BUILD_SUCCESS_COUNT("index_build_success_count"),
     INDEX_BUILD_FAILURE_COUNT("index_build_failure_count"),
     INDEX_BUILD_MERGE_ABORT_EXCEPTION("index_build_merge_abort_exception"),

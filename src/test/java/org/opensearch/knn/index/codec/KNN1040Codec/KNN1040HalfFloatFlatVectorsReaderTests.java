@@ -10,6 +10,7 @@ import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.codecs.hnsw.FlatVectorScorerUtil;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
 import org.apache.lucene.codecs.hnsw.FlatVectorsScorer;
+import org.apache.lucene.codecs.lucene95.HasIndexSlice;
 import org.apache.lucene.codecs.lucene95.OrdToDocDISIReaderConfiguration;
 import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.index.DocValuesSkipIndexType;
@@ -375,6 +376,47 @@ public class KNN1040HalfFloatFlatVectorsReaderTests extends KNNTestCase {
                     }
                     float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, decoded);
                     assertEquals("Vector " + i, expected, scorer.score(i), 1e-3f);
+                }
+            }
+        }
+    }
+
+    @SneakyThrows
+    public void testGetRandomVectorScorer_mmapSliceSpansChunks_matchesExpectedSimilarity() {
+        // With 1 KiB mmap chunks the field's slice of the .vec file starts inside the first chunk and spans several, so
+        // native scoring must find each vector past the slice's start, not past the start of the first chunk.
+        final int numVectors = 600;
+        final float[][] vectors = new float[numVectors][DIMENSION];
+        for (int i = 0; i < numVectors; i++) {
+            for (int d = 0; d < DIMENSION; d++) {
+                vectors[i][d] = random().nextFloat() * 2 - 1;
+            }
+        }
+        try (Directory dir = new MMapDirectory(createTempDir(), 1 << 10)) {
+            SegmentReadState readState = writeRawSegment(dir, vectors, VectorSimilarityFunction.EUCLIDEAN);
+
+            try (FlatVectorsReader reader = newReaderWithRealScorer(readState)) {
+                FloatVectorValues values = reader.getFloatVectorValues(FIELD_NAME);
+                assertTrue("expected mmap-backed values for this test", values instanceof MMapFloatVectorValues);
+                assertEquals("MultiSegmentImpl", ((HasIndexSlice) values).getSlice().getClass().getSimpleName());
+
+                float[] query = { 0.25f, -0.5f, 0.75f, 0.1f };
+                RandomVectorScorer scorer = reader.getRandomVectorScorer(FIELD_NAME, query);
+                int[] ords = new int[numVectors];
+                for (int i = 0; i < numVectors; i++) {
+                    ords[i] = i;
+                }
+                float[] bulkScores = new float[numVectors];
+                scorer.bulkScore(ords, bulkScores, numVectors);
+
+                for (int i = 0; i < numVectors; i++) {
+                    float[] decoded = new float[DIMENSION];
+                    for (int d = 0; d < DIMENSION; d++) {
+                        decoded[d] = Float.float16ToFloat(Float.floatToFloat16(vectors[i][d]));
+                    }
+                    float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, decoded);
+                    assertEquals("Vector " + i, expected, scorer.score(i), 1e-3f);
+                    assertEquals("Vector " + i + " in bulk", expected, bulkScores[i], 1e-3f);
                 }
             }
         }

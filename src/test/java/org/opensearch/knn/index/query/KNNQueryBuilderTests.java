@@ -490,6 +490,31 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         expectThrows(IllegalArgumentException.class, () -> knnQueryBuilder.doToQuery(mockQueryShardContext));
     }
 
+    public void testDoToQuery_whenRescoreOnByteField_thenException() {
+        for (KNNEngine engine : new KNNEngine[] { KNNEngine.LUCENE, KNNEngine.FAISS }) {
+            KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
+                .fieldName(FIELD_NAME)
+                .vector(new float[] { 1.0f, 2.0f })
+                .k(K)
+                .rescoreContext(RescoreContext.getDefault())
+                .build();
+            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+            when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
+            when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.BYTE);
+            when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+            MethodComponentContext methodComponentContext = new MethodComponentContext(
+                org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+                ImmutableMap.of()
+            );
+            KNNMethodContext knnMethodContext = new KNNMethodContext(engine, SpaceType.L2, methodComponentContext);
+            when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 2));
+
+            Exception e = expectThrows(IllegalArgumentException.class, () -> knnQueryBuilder.doToQuery(mockQueryShardContext));
+            assertEquals("[knn] rescore is not supported for field [" + FIELD_NAME + "] with data_type [byte]", e.getMessage());
+        }
+    }
+
     public void testDoToQuery_whenRadialSearchOnBinaryIndex_thenException() {
         float[] queryVector = { 1.0f };
         KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
@@ -1059,6 +1084,233 @@ public class KNNQueryBuilderTests extends KNNTestCase {
         }
     }
 
+    public void testDoToQuery_whenWarmIndex_thenMemoryOptimizedSearch() {
+        for (VectorDataType vectorDataType : List.of(VectorDataType.FLOAT, VectorDataType.BYTE, VectorDataType.BINARY)) {
+            final float[] queryVector = vectorDataType == VectorDataType.BINARY ? new float[] { 77f } : QUERY_VECTOR;
+            final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+
+            final Query warmQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, true);
+            final Query hotQuery = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.FAISS, vectorDataType, false);
+
+            assertEquals(NativeEngineKnnVectorQuery.class, warmQuery.getClass());
+            assertTrue(((NativeEngineKnnVectorQuery) warmQuery).getKnnQuery().isMemoryOptimizedSearch());
+            assertEquals(KNNQuery.class, hotQuery.getClass());
+            assertFalse(((KNNQuery) hotQuery).isMemoryOptimizedSearch());
+        }
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenRadialSearch_thenMemoryOptimizedRadius() {
+        final KNNQueryBuilder maxDistanceQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .maxDistance(MAX_DISTANCE)
+            .build();
+        final KNNQueryBuilder minScoreQueryBuilder = KNNQueryBuilder.builder()
+            .fieldName(FIELD_NAME)
+            .vector(QUERY_VECTOR)
+            .minScore(MIN_SCORE)
+            .build();
+
+        final KNNQuery warmMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMaxDistanceQuery = (KNNQuery) doToQueryWithWarmIndex(
+            maxDistanceQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+        final KNNQuery warmMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            true
+        );
+        final KNNQuery hotMinScoreQuery = (KNNQuery) doToQueryWithWarmIndex(
+            minScoreQueryBuilder,
+            KNNEngine.FAISS,
+            VectorDataType.FLOAT,
+            false
+        );
+
+        assertTrue(warmMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(
+            MemoryOptimizedSearchScoreConverter.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2),
+            warmMaxDistanceQuery.getRadius(),
+            0
+        );
+        assertFalse(hotMaxDistanceQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.distanceToRadialThreshold(MAX_DISTANCE, SpaceType.L2), hotMaxDistanceQuery.getRadius(), 0);
+        assertTrue(warmMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(MemoryOptimizedSearchScoreConverter.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), warmMinScoreQuery.getRadius(), 0);
+        assertFalse(hotMinScoreQuery.isMemoryOptimizedSearch());
+        assertEquals(KNNEngine.FAISS.scoreToRadialThreshold(MIN_SCORE, SpaceType.L2), hotMinScoreQuery.getRadius(), 0);
+    }
+
+    public void testDoToQuery_whenWarmIndex_whenLuceneEngine_thenLuceneQuery() {
+        final KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
+
+        final Query query = doToQueryWithWarmIndex(knnQueryBuilder, KNNEngine.LUCENE, VectorDataType.FLOAT, true);
+
+        assertEquals(LuceneEngineKnnVectorQuery.class, query.getClass());
+    }
+
+    private Query doToQueryWithWarmIndex(
+        final KNNQueryBuilder knnQueryBuilder,
+        final KNNEngine knnEngine,
+        final VectorDataType vectorDataType,
+        final boolean isWarmIndex
+    ) {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any())).thenReturn(false);
+            knnSettingsMockedStatic.when(() -> KNNSettings.isWarmIndex(any())).thenReturn(isWarmIndex);
+
+            QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+            when(mockQueryShardContext.index()).thenReturn(new Index("dummy", "dummy"));
+            IndexSettings indexSettings = mock(IndexSettings.class);
+            when(mockQueryShardContext.getIndexSettings()).thenReturn(indexSettings);
+            when(indexSettings.getMaxResultWindow()).thenReturn(1000);
+            KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+            when(mockKNNVectorField.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(mockKNNVectorField.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(mockKNNVectorField.getVectorDataType()).thenReturn(vectorDataType);
+            when(mockKNNVectorField.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            MethodComponentContext methodComponentContext = new MethodComponentContext(
+                org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+                ImmutableMap.of()
+            );
+            KNNMethodContext knnMethodContext = new KNNMethodContext(knnEngine, SpaceType.L2, methodComponentContext);
+            when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(
+                getMappingConfigForMethodMapping(knnMethodContext, vectorDataType == VectorDataType.BINARY ? 8 : 4)
+            );
+            when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+
+            return knnQueryBuilder.doToQuery(mockQueryShardContext);
+        }
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndMappingHasEfSearch_thenQueryCarriesIt() {
+        assertEquals(Map.of("ef_search", 128), doToQueryWithEfSearch(mappingConfigWithEfSearch(128), null, true).getMethodParameters());
+        assertEquals(Map.of("ef_search", 128), doToQueryWithEfSearch(mappingConfigWithEfSearch(128), Map.of(), true).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndQueryHasEfSearch_thenQueryValueWins() {
+        assertEquals(
+            HNSW_METHOD_PARAMS,
+            doToQueryWithEfSearch(mappingConfigWithEfSearch(128), HNSW_METHOD_PARAMS, true).getMethodParameters()
+        );
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndMappingHasNoEfSearch_thenMethodParametersUnchanged() {
+        assertNull(doToQueryWithEfSearch(mappingConfigWithEfSearch(null), null, true).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenNotMemoryOptimized_thenMappingEfSearchNotCarried() {
+        // The native engine reads the mapping's ef_search from the graph file
+        assertNull(doToQueryWithEfSearch(mappingConfigWithEfSearch(128), null, false).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedAndFromModel_thenModelEfSearchNotCarried() {
+        // A model's stored ef_search may be a default, so it must not override index.knn.algo_param.ef_search
+        final String modelId = "test-model-id";
+        final ModelMetadata modelMetadata = mock(ModelMetadata.class);
+        when(modelMetadata.getKnnEngine()).thenReturn(KNNEngine.FAISS);
+        when(modelMetadata.getSpaceType()).thenReturn(SpaceType.L2);
+        when(modelMetadata.getState()).thenReturn(ModelState.CREATED);
+        when(modelMetadata.getMethodComponentContext()).thenReturn(
+            new MethodComponentContext(org.opensearch.knn.common.KNNConstants.METHOD_HNSW, Map.of("ef_search", 100))
+        );
+        when(modelMetadata.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        final ModelDao modelDao = mock(ModelDao.class);
+        when(modelDao.getMetadata(modelId)).thenReturn(modelMetadata);
+        KNNQueryBuilder.initialize(modelDao);
+
+        assertNull(doToQueryWithEfSearch(getMappingConfigForModelMapping(modelId, 4), null, true).getMethodParameters());
+    }
+
+    public void testDoToQuery_whenMemoryOptimizedQuantizedRadial_thenFirstPassCarriesMappingEfSearch() {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any())).thenReturn(true);
+            final KNNVectorFieldType fieldType = mockFieldTypeWithDefaultSpec();
+            when(fieldType.getResolvedSpec()).thenReturn(
+                ResolvedIndexSpec.builder()
+                    .engine(KNNEngine.FAISS)
+                    .methodName(org.opensearch.knn.common.KNNConstants.METHOD_HNSW)
+                    .encoderType(Encoder.EncoderType.SQ)
+                    .quantizationBits(Encoder.QuantizationBits.ONE)
+                    .compressionLevel(CompressionLevel.x32)
+                    .vectorDataType(VectorDataType.FLOAT)
+                    .dimension(4)
+                    .indexVersionCreated(Version.CURRENT)
+                    .build()
+            );
+            when(fieldType.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(fieldType.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(fieldType.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+            when(fieldType.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            when(fieldType.getKnnMappingConfig()).thenReturn(mappingConfigWithEfSearch(128));
+            final IndexSettings indexSettings = mock(IndexSettings.class);
+            when(indexSettings.getMaxResultWindow()).thenReturn(1000);
+            final QueryShardContext context = mock(QueryShardContext.class);
+            when(context.index()).thenReturn(new Index("dummy", "dummy"));
+            when(context.getIndexSettings()).thenReturn(indexSettings);
+            when(context.fieldMapper(FIELD_NAME)).thenReturn(fieldType);
+
+            final Query query = KNNQueryBuilder.builder()
+                .fieldName(FIELD_NAME)
+                .vector(QUERY_VECTOR)
+                .minScore(MIN_SCORE)
+                .size(10)
+                .build()
+                .doToQuery(context);
+
+            final Query firstPass = ((RescoreRadialSearchQuery) query).getInnerQuery();
+            assertEquals(Map.of("ef_search", 128), ((NativeEngineKnnVectorQuery) firstPass).getKnnQuery().getMethodParameters());
+        }
+    }
+
+    private static KNNMappingConfig mappingConfigWithEfSearch(final Integer efSearch) {
+        final MethodComponentContext methodComponentContext = new MethodComponentContext(
+            org.opensearch.knn.common.KNNConstants.METHOD_HNSW,
+            efSearch == null ? Map.of() : Map.of("ef_search", efSearch)
+        );
+        return getMappingConfigForMethodMapping(new KNNMethodContext(KNNEngine.FAISS, SpaceType.L2, methodComponentContext), 4);
+    }
+
+    private KNNQuery doToQueryWithEfSearch(
+        final KNNMappingConfig mappingConfig,
+        final Map<String, ?> queryMethodParameters,
+        final boolean memoryOptimizedSearchEnabled
+    ) {
+        try (MockedStatic<KNNSettings> knnSettingsMockedStatic = mockStatic(KNNSettings.class)) {
+            knnSettingsMockedStatic.when(() -> KNNSettings.isMemoryOptimizedKnnSearchModeEnabled(any()))
+                .thenReturn(memoryOptimizedSearchEnabled);
+            final KNNVectorFieldType fieldType = mockFieldTypeWithDefaultSpec();
+            when(fieldType.getIndexCreatedVersion()).thenReturn(Version.CURRENT);
+            when(fieldType.isMemoryOptimizedSearchAvailable()).thenReturn(true);
+            when(fieldType.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+            when(fieldType.transformQueryVector(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            when(fieldType.getKnnMappingConfig()).thenReturn(mappingConfig);
+            final QueryShardContext context = mock(QueryShardContext.class);
+            when(context.index()).thenReturn(new Index("dummy", "dummy"));
+            when(context.fieldMapper(FIELD_NAME)).thenReturn(fieldType);
+
+            final KNNQueryBuilder knnQueryBuilder = KNNQueryBuilder.builder()
+                .fieldName(FIELD_NAME)
+                .vector(QUERY_VECTOR)
+                .k(K)
+                .methodParameters(queryMethodParameters)
+                .build();
+            final Query query = knnQueryBuilder.doToQuery(context);
+            // The builder is serialized and compared, so it must keep what the user sent
+            assertEquals(queryMethodParameters, knnQueryBuilder.getMethodParameters());
+            return query instanceof NativeEngineKnnVectorQuery nativeQuery ? nativeQuery.getKnnQuery() : (KNNQuery) query;
+        }
+    }
+
     @SneakyThrows
     public void testDoToQuery_FromModel() {
         KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, QUERY_VECTOR, K);
@@ -1245,6 +1497,47 @@ public class KNNQueryBuilderTests extends KNNTestCase {
             String.format(Locale.ROOT, "zero vector is not supported when space type is [%s]", SpaceType.COSINESIMIL.getValue()),
             exception.getMessage()
         );
+    }
+
+    // A NaN or infinite float-vector component must be rejected here, the same as it already is for byte and binary
+    // vectors. Left unvalidated it reaches native engine code: neither nmslib's HNSW sort nor Faiss's MinimaxHeap is
+    // NaN-safe, and such a query vector crashes the node.
+    public void testDoToQuery_InvalidNaNFloatVector() {
+        float[] queryVector = { 1.0f, Float.NaN, 3.0f, 4.0f };
+        KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+        Index dummyIndex = new Index("dummy", "dummy");
+        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+        when(mockQueryShardContext.index()).thenReturn(dummyIndex);
+        when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        KNNMethodContext knnMethodContext = mock(KNNMethodContext.class);
+        when(knnMethodContext.getSpaceType()).thenReturn(SpaceType.L2);
+        when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
+        when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+        IllegalArgumentException exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> knnQueryBuilder.doToQuery(mockQueryShardContext)
+        );
+        assertEquals("KNN vector values cannot be NaN", exception.getMessage());
+    }
+
+    public void testDoToQuery_InvalidInfiniteFloatVector() {
+        float[] queryVector = { 1.0f, Float.POSITIVE_INFINITY, 3.0f, 4.0f };
+        KNNQueryBuilder knnQueryBuilder = new KNNQueryBuilder(FIELD_NAME, queryVector, K);
+        Index dummyIndex = new Index("dummy", "dummy");
+        QueryShardContext mockQueryShardContext = mock(QueryShardContext.class);
+        KNNVectorFieldType mockKNNVectorField = mockFieldTypeWithDefaultSpec();
+        when(mockQueryShardContext.index()).thenReturn(dummyIndex);
+        when(mockKNNVectorField.getVectorDataType()).thenReturn(VectorDataType.FLOAT);
+        KNNMethodContext knnMethodContext = mock(KNNMethodContext.class);
+        when(knnMethodContext.getSpaceType()).thenReturn(SpaceType.L2);
+        when(mockKNNVectorField.getKnnMappingConfig()).thenReturn(getMappingConfigForMethodMapping(knnMethodContext, 4));
+        when(mockQueryShardContext.fieldMapper(anyString())).thenReturn(mockKNNVectorField);
+        IllegalArgumentException exception = expectThrows(
+            IllegalArgumentException.class,
+            () -> knnQueryBuilder.doToQuery(mockQueryShardContext)
+        );
+        assertEquals("KNN vector values cannot be infinity", exception.getMessage());
     }
 
     public void testSerialization() throws Exception {
