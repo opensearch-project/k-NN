@@ -669,6 +669,49 @@ public class KNNRestTestCase extends ODFERestTestCase {
     }
 
     /**
+     * Get the segments information for an index
+     * @param index index name
+     * @return the parsed segments information as a Map
+     */
+    protected Map<String, Object> getSegments(final String index) throws Exception {
+        Request request = new Request("GET", "/" + index + "/_segments");
+        Response response = client().performRequest(request);
+        assertEquals(request.getEndpoint() + ": failed", RestStatus.OK, RestStatus.fromCode(response.getStatusLine().getStatusCode()));
+
+        String responseBody = EntityUtils.toString(response.getEntity());
+        return createParser(MediaTypeRegistry.getDefaultMediaType().xContent(), responseBody).map();
+    }
+
+    /**
+     * Get the total number of segments for an index
+     * @param index index name
+     * @return total segment count across all shards
+     */
+    protected int getTotalSegmentCount(final String index) throws Exception {
+        Map<String, Object> segmentsResponse = getSegments(index);
+        Map<String, Object> indices = (Map<String, Object>) segmentsResponse.get("indices");
+        if (indices == null) return 0;
+
+        Map<String, Object> indexData = (Map<String, Object>) indices.get(index);
+        if (indexData == null) return 0;
+
+        Map<String, Object> shards = (Map<String, Object>) indexData.get("shards");
+        if (shards == null) return 0;
+
+        int totalSegments = 0;
+        for (Object shardList : shards.values()) {
+            List<Map<String, Object>> shardData = (List<Map<String, Object>>) shardList;
+            for (Map<String, Object> shard : shardData) {
+                Map<String, Object> segments = (Map<String, Object>) shard.get("segments");
+                if (segments != null) {
+                    totalSegments += segments.size();
+                }
+            }
+        }
+        return totalSegments;
+    }
+
+    /**
      * Add a single KNN Doc to an index
      */
     protected <T> void addKnnDoc(String index, String docId, String fieldName, T vector) throws IOException {
