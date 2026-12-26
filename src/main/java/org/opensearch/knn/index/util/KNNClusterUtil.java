@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 import lombok.NonNull;
 import lombok.Setter;
 import lombok.extern.log4j.Log4j2;
+import org.apache.logging.log4j.Level;
 import org.opensearch.Version;
 import org.opensearch.action.IndicesRequest;
 import org.opensearch.cluster.metadata.IndexMetadata;
@@ -65,24 +66,17 @@ public class KNNClusterUtil {
     public Version getClusterMinVersion() {
         try {
             Version minVersion = this.clusterService.state().getNodes().getMinNodeVersion();
-            minVersionFailureLogged.set(false);
+            minVersionFailureLogged.compareAndSet(true, false);
             return minVersion;
         } catch (Exception exception) {
-            // The PluginClient gate and the IndexUtil.isClusterOnOrAfterMinRequiredVersion feature checks call this on
-            // every model operation and query serialization, so each period of failures logs WARN once.
-            if (minVersionFailureLogged.compareAndSet(false, true)) {
-                log.warn(
-                    "Failed to get cluster minimum node version, returning current node version {} instead",
-                    Version.CURRENT,
-                    exception
-                );
-            } else {
-                log.debug(
-                    "Failed to get cluster minimum node version, returning current node version {} instead",
-                    Version.CURRENT,
-                    exception
-                );
-            }
+            // This runs on hot paths, so each period of failures logs WARN once and DEBUG after that.
+            Level level = minVersionFailureLogged.compareAndSet(false, true) ? Level.WARN : Level.DEBUG;
+            log.log(
+                level,
+                "Failed to get cluster minimum node version, returning current node version {} instead",
+                Version.CURRENT,
+                exception
+            );
             return Version.CURRENT;
         }
     }

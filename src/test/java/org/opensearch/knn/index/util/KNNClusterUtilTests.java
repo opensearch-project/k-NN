@@ -8,12 +8,6 @@ package org.opensearch.knn.index.util;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
-import org.apache.logging.log4j.core.Logger;
-import org.apache.logging.log4j.core.appender.AbstractAppender;
-import org.apache.logging.log4j.core.config.Property;
-import org.opensearch.common.logging.Loggers;
-import java.util.ArrayList;
-import java.util.List;
 import org.opensearch.Version;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
@@ -22,6 +16,10 @@ import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.knn.KNNTestCase;
 import org.opensearch.search.pipeline.SearchPipelineService;
+import org.opensearch.test.MockLogAppender;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -66,7 +64,7 @@ public class KNNClusterUtilTests extends KNNTestCase {
         assertTrue(Version.CURRENT.equals(minVersion));
     }
 
-    public void testLogsWarnOncePerPeriodOfFailures() {
+    public void testLogsWarnOncePerPeriodOfFailures() throws Exception {
         ClusterService clusterService = mock(ClusterService.class);
         RuntimeException notReady = new RuntimeException("Cluster state is not ready");
         ClusterState ready = mockClusterService(Version.V_3_10_0).state();
@@ -76,18 +74,18 @@ public class KNNClusterUtilTests extends KNNTestCase {
         knnClusterUtil.initialize(clusterService, mock(IndexNameExpressionResolver.class));
 
         List<LogEvent> warnings = new ArrayList<>();
-        Logger logger = (Logger) LogManager.getLogger(KNNClusterUtil.class);
-        AbstractAppender appender = new AbstractAppender("knn-cluster-util-test", null, null, true, Property.EMPTY_ARRAY) {
-            @Override
-            public void append(LogEvent event) {
-                if (event.getLevel() == Level.WARN) {
-                    warnings.add(event.toImmutable());
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(KNNClusterUtil.class))) {
+            appender.addExpectation(new MockLogAppender.LoggingExpectation() {
+                @Override
+                public void match(LogEvent event) {
+                    if (event.getLevel() == Level.WARN) {
+                        warnings.add(event.toImmutable());
+                    }
                 }
-            }
-        };
-        appender.start();
-        Loggers.addAppender(logger, appender);
-        try {
+
+                @Override
+                public void assertMatched() {}
+            });
             assertEquals(Version.V_3_10_0, knnClusterUtil.getClusterMinVersion());
             assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
             assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
@@ -97,9 +95,6 @@ public class KNNClusterUtilTests extends KNNTestCase {
             assertEquals(Version.V_3_10_0, knnClusterUtil.getClusterMinVersion());
             assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
             assertEquals("a failure after a successful read logs WARN again", 2, warnings.size());
-        } finally {
-            Loggers.removeAppender(logger, appender);
-            appender.stop();
         }
     }
 
