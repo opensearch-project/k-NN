@@ -64,14 +64,17 @@ public class KNNClusterUtil {
      */
     public Version getClusterMinVersion() {
         try {
-            return this.clusterService.state().getNodes().getMinNodeVersion();
+            Version minVersion = this.clusterService.state().getNodes().getMinNodeVersion();
+            minVersionFailureLogged.set(false);
+            return minVersion;
         } catch (Exception exception) {
-            // Callers ask for every model operation, so a cluster service that is not ready is reported once.
+            // The PluginClient gate and the IndexUtil.isClusterOnOrAfterMinRequiredVersion feature checks call this on
+            // every model operation and query serialization, so each period of failures logs WARN once.
             if (minVersionFailureLogged.compareAndSet(false, true)) {
                 log.warn(
-                    "Failed to get cluster minimum node version, returning current node version {} instead: {}",
+                    "Failed to get cluster minimum node version, returning current node version {} instead",
                     Version.CURRENT,
-                    exception.toString()
+                    exception
                 );
             } else {
                 log.debug(

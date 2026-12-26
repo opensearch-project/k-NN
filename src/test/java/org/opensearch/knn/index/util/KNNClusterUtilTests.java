@@ -5,7 +5,17 @@
 
 package org.opensearch.knn.index.util;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
+import org.opensearch.common.logging.Loggers;
+import java.util.ArrayList;
+import java.util.List;
 import org.opensearch.Version;
+import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.ClusterSettings;
@@ -54,6 +64,43 @@ public class KNNClusterUtilTests extends KNNTestCase {
         final Version minVersion = knnClusterUtil.getClusterMinVersion();
 
         assertTrue(Version.CURRENT.equals(minVersion));
+    }
+
+    public void testLogsWarnOncePerPeriodOfFailures() {
+        ClusterService clusterService = mock(ClusterService.class);
+        RuntimeException notReady = new RuntimeException("Cluster state is not ready");
+        ClusterState ready = mockClusterService(Version.V_3_10_0).state();
+        // The first read succeeds, so a WARN from an earlier test in this JVM does not count for this one.
+        when(clusterService.state()).thenReturn(ready).thenThrow(notReady).thenThrow(notReady).thenReturn(ready).thenThrow(notReady);
+        KNNClusterUtil knnClusterUtil = KNNClusterUtil.instance();
+        knnClusterUtil.initialize(clusterService, mock(IndexNameExpressionResolver.class));
+
+        List<LogEvent> warnings = new ArrayList<>();
+        Logger logger = (Logger) LogManager.getLogger(KNNClusterUtil.class);
+        AbstractAppender appender = new AbstractAppender("knn-cluster-util-test", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    warnings.add(event.toImmutable());
+                }
+            }
+        };
+        appender.start();
+        Loggers.addAppender(logger, appender);
+        try {
+            assertEquals(Version.V_3_10_0, knnClusterUtil.getClusterMinVersion());
+            assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
+            assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
+            assertEquals(1, warnings.size());
+            assertSame("the WARN keeps the stack trace", notReady, warnings.get(0).getThrown());
+
+            assertEquals(Version.V_3_10_0, knnClusterUtil.getClusterMinVersion());
+            assertEquals(Version.CURRENT, knnClusterUtil.getClusterMinVersion());
+            assertEquals("a failure after a successful read logs WARN again", 2, warnings.size());
+        } finally {
+            Loggers.removeAppender(logger, appender);
+            appender.stop();
+        }
     }
 
     public void testIsSystemGeneratedSearchFactoryEnabled_whenSearchPipelineServiceNotInitialized_thenException() {
