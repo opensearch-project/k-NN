@@ -86,7 +86,6 @@ if (bwcSecurityEnabled) {
 }
 
 ext {
-    securityEnabled = bwcSecurityEnabled
 
     // Installs the Security plugin of the BWC version on every node of the old cluster, with its settings.
     configureBwcSecurity = { cluster ->
