@@ -36,7 +36,9 @@ import java.util.function.BooleanSupplier;
  * The Security plugin grants the subject its privileges on each node from the k-NN plugin of that node, and the
  * cluster manager evaluates the requests forwarded to it again. A node on a version that does not run k-NN as a
  * plugin subject grants the subject nothing, so while such a node is in the cluster, actions run with an empty
- * thread context instead, as they do on that version.
+ * thread context instead, as they do on that version. This covers every action the client runs, including
+ * {@code RemoveModelFromCacheAction}, {@code UpdateModelMetadataAction} and {@code UpdateModelGraveyardAction}. Earlier
+ * versions started those from the listener of a stashed model index call, so they also ran with an empty context.
  */
 public final class PluginClient extends FilterClient {
 

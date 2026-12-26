@@ -45,6 +45,7 @@ public class PluginClientTests extends OpenSearchTestCase {
     private static final String CALLER_TRANSIENT = "caller.marker";
     private static final String SUBJECT_TRANSIENT = "subject.marker";
     private static final String RESPONDER_TRANSIENT = "responder.marker";
+    private static final String CALLER_HEADER = "caller-header";
 
     private static final ActionType<DummyResponse> DUMMY_ACTION = new ActionType<>(
         "cluster:admin/plugin_client_test",
@@ -59,6 +60,7 @@ public class PluginClientTests extends OpenSearchTestCase {
     private ActionListener<DummyResponse> capturedListener;
     private String subjectSeenByDelegate;
     private String callerSeenByDelegate;
+    private String callerHeaderSeenByDelegate;
     private Consumer<ActionListener<DummyResponse>> delegateBehaviour;
 
     @Override
@@ -82,6 +84,7 @@ public class PluginClientTests extends OpenSearchTestCase {
         doAnswer(invocation -> {
             subjectSeenByDelegate = threadContext.getTransient(SUBJECT_TRANSIENT);
             callerSeenByDelegate = threadContext.getTransient(CALLER_TRANSIENT);
+            callerHeaderSeenByDelegate = threadContext.getHeader(CALLER_HEADER);
             capturedListener = invocation.getArgument(2);
             delegateBehaviour.accept(capturedListener);
             return null;
@@ -132,6 +135,81 @@ public class PluginClientTests extends OpenSearchTestCase {
         pluginClient.execute(DUMMY_ACTION, new DummyRequest(), ActionListener.wrap(r -> {}, e -> {}));
         assertEquals("the action must run inside runAs once every node supports it", "set-by-subject", subjectSeenByDelegate);
         assertEquals(1, subject.runs());
+    }
+
+    public void testFallbackRestoresTheCallersHeadersAndTransientsAfterTheCall() {
+        useFallback();
+        threadContext.putHeader(CALLER_HEADER, "header-of-caller");
+        threadContext.putTransient(CALLER_TRANSIENT, "set-by-caller");
+
+        pluginClient.execute(DUMMY_ACTION, new DummyRequest(), ActionListener.wrap(r -> {}, e -> {}));
+
+        assertNull("the caller's header must not reach the action", callerHeaderSeenByDelegate);
+        assertNull("the caller's transient must not reach the action", callerSeenByDelegate);
+        assertEquals("header-of-caller", threadContext.getHeader(CALLER_HEADER));
+        assertEquals("set-by-caller", threadContext.getTransient(CALLER_TRANSIENT));
+    }
+
+    public void testFallbackListenerSeesTheCallerContextOnFailure() throws Exception {
+        useFallback();
+        threadContext.putTransient(CALLER_TRANSIENT, "set-by-caller");
+        AtomicReference<String> callerSeen = new AtomicReference<>("listener did not run");
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        pluginClient.execute(DUMMY_ACTION, new DummyRequest(), ActionListener.wrap(r -> {}, e -> {
+            callerSeen.set(threadContext.getTransient(CALLER_TRANSIENT));
+            failure.set(e);
+        }));
+
+        RuntimeException actionFailure = new RuntimeException("action failed");
+        completeOnAnotherThread(listener -> listener.onFailure(actionFailure));
+
+        assertSame(actionFailure, failure.get());
+        assertEquals("set-by-caller", callerSeen.get());
+    }
+
+    public void testFallbackThrowsADelegateFailureAndRestoresTheCallerContext() {
+        useFallback();
+        threadContext.putHeader(CALLER_HEADER, "header-of-caller");
+        threadContext.putTransient(CALLER_TRANSIENT, "set-by-caller");
+        RuntimeException boom = new RuntimeException("failed to find action");
+        delegateBehaviour = listener -> { throw boom; };
+
+        List<Exception> failures = new ArrayList<>();
+        RuntimeException thrown = expectThrows(
+            RuntimeException.class,
+            () -> pluginClient.execute(DUMMY_ACTION, new DummyRequest(), ActionListener.wrap(r -> {}, failures::add))
+        );
+
+        assertSame(boom, thrown);
+        assertEquals("a failure thrown before the listener exists must not also reach it", List.of(), failures);
+        assertEquals("header-of-caller", threadContext.getHeader(CALLER_HEADER));
+        assertEquals("set-by-caller", threadContext.getTransient(CALLER_TRANSIENT));
+    }
+
+    public void testFallbackDoesNotNotifyAgainWhenTheListenerItselfThrows() {
+        useFallback();
+        delegateBehaviour = listener -> listener.onResponse(new DummyResponse());
+        RuntimeException listenerBug = new RuntimeException("listener bug");
+        AtomicInteger calls = new AtomicInteger();
+        ActionListener<DummyResponse> throwing = new ActionListener<>() {
+            @Override
+            public void onResponse(DummyResponse response) {
+                calls.incrementAndGet();
+                throw listenerBug;
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                calls.incrementAndGet();
+            }
+        };
+
+        RuntimeException surfaced = expectThrows(
+            RuntimeException.class,
+            () -> pluginClient.execute(DUMMY_ACTION, new DummyRequest(), throwing)
+        );
+        assertSame(listenerBug, surfaced);
+        assertEquals("the listener must be told exactly once", 1, calls.get());
     }
 
     public void testListenerSeesTheCallerContextAndNotTheSubjects() throws Exception {
@@ -261,6 +339,12 @@ public class PluginClientTests extends OpenSearchTestCase {
 
         assertEquals("set-by-caller", callerSeen.get());
         assertNull("the subject's context must not reach the listener", subjectSeen.get());
+    }
+
+    /** Switches to a client that sees a node without plugin subject support, and assigns it a subject. */
+    private RecordingSubject useFallback() {
+        pluginClient = new PluginClient(delegate, () -> false);
+        return assignSubject();
     }
 
     private RecordingSubject assignSubject() {
