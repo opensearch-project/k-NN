@@ -715,6 +715,8 @@ def commonIntegTest(RestIntegTestTask task, project, integTestDependOnJniLib, op
     task.systemProperty("user", user)
     task.systemProperty("password", password)
     task.systemProperty("test.exhaustive", System.getProperty("test.exhaustive"))
+    // Set by the secure cluster workflow, so SecureClusterIT fails if that job runs without the Security plugin
+    task.systemProperty("tests.security.required", System.getProperty("tests.security.required"))
 
     task.doFirst {
         // Tell the test JVM if the cluster JVM is running under a debugger so that tests can
