@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.ParseException;
@@ -27,49 +29,88 @@ import static org.opensearch.knn.common.KNNConstants.MODEL_ERROR;
 import static org.opensearch.knn.common.KNNConstants.MODEL_STATE;
 
 /**
- * Trains, reads, searches and deletes models through every node in each round of the rolling upgrade. Each model is
- * trained on the node that receives the request, so in a mixed cluster the model index writes and the model
- * metadata updates start on old and on upgraded nodes, with the cluster manager on either version.
+ * Trains, reads, searches and deletes models through every node in each mixed and upgraded round of the rolling
+ * upgrade. Each model is trained on the node that receives the request, so in a mixed cluster the model index writes
+ * and the model metadata updates start on old and on upgraded nodes, with the cluster manager on either version.
+ * The old cluster round creates no model, so the first mixed round can create the model index from an upgraded node
+ * while the cluster manager is still on the BWC version.
  */
 public class ModelIT extends AbstractRollingUpgradeTestCase {
     private static final String TRAINING_INDEX = KNN_BWC_PREFIX + "model-training";
     private static final String TRAINING_FIELD = "train-field";
-    private static final String OLD_CLUSTER_MODEL = "bwc-model-old-cluster";
+    private static final String INDEX_CREATING_MODEL = "bwc-model-creates-the-model-index";
+    private static final String OLD_NODE_MODEL = "bwc-model-from-an-old-node";
+    private static final List<String> ROUNDS = List.of("mixed-first", "mixed-second", "upgraded");
     private static final int DIMENSION = 4;
     private static final int NUM_DOCS = 100;
-    private static final int ATTEMPTS = 60;
 
     public void testModelApisThroughEveryNode() throws Exception {
+        List<String> failures = new ArrayList<>();
         switch (getClusterType()) {
             case OLD:
                 createBasicKnnIndex(TRAINING_INDEX, TRAINING_FIELD, DIMENSION);
                 bulkIngestRandomVectors(TRAINING_INDEX, TRAINING_FIELD, NUM_DOCS, DIMENSION);
-                assertEquals(OLD_CLUSTER_MODEL, ModelState.CREATED.getName(), train(client(), OLD_CLUSTER_MODEL, null));
-                assertModelApisThroughEveryNode("old");
                 break;
             case MIXED:
-                assertModelApisThroughEveryNode(isFirstMixedRound() ? "mixed-first" : "mixed-second");
+                if (isFirstMixedRound()) {
+                    createModelIndexFromAnUpgradedNode(failures);
+                    assertModelApisThroughEveryNode(ROUNDS.get(0), failures);
+                } else {
+                    assertModelApisThroughEveryNode(ROUNDS.get(1), failures);
+                }
                 break;
             case UPGRADED:
-                assertModelApisThroughEveryNode("upgraded");
-                assertEquals(200, perform(client(), "DELETE", "/_plugins/_knn/models/" + OLD_CLUSTER_MODEL, null).status);
+                assertModelApisThroughEveryNode(ROUNDS.get(2), failures);
+                deleteAllModels(failures);
                 deleteKNNIndex(TRAINING_INDEX);
                 break;
+        }
+        assertTrue(String.join("\n", failures), failures.isEmpty());
+    }
+
+    /**
+     * Trains the first model of the cluster through the upgraded node, so that node creates the model index while the
+     * cluster manager is on the BWC version. Then trains a model through an old node for the later get checks.
+     */
+    private void createModelIndexFromAnUpgradedNode(List<String> failures) throws Exception {
+        Map<String, Map<String, Object>> nodes = nodes();
+        Map<String, Object> clusterManager = nodes.get(clusterManagerNodeId());
+        // Only one node is upgraded, and it rejoins after the other nodes have chosen the cluster manager.
+        assertEquals("cluster manager " + clusterManager.get("name"), bwcVersion(), clusterManager.get("version"));
+        Map.Entry<String, Map<String, Object>> upgraded = nodes.entrySet()
+            .stream()
+            .filter(node -> !bwcVersion().equals(node.getValue().get("version")))
+            .findFirst()
+            .orElseThrow();
+        Map.Entry<String, Map<String, Object>> old = nodes.entrySet()
+            .stream()
+            .filter(node -> bwcVersion().equals(node.getValue().get("version")))
+            .findFirst()
+            .orElseThrow();
+        try (RestClient upgradedClient = nodeClient(upgraded.getValue())) {
+            String state = train(upgradedClient, INDEX_CREATING_MODEL, upgraded.getKey());
+            if (!ModelState.CREATED.getName().equals(state)) {
+                failures.add(
+                    "mixed-first round, model index created through " + upgraded.getValue().get("name") + ": train ended with " + state
+                );
+            }
+        }
+        try (RestClient oldClient = nodeClient(old.getValue())) {
+            assertEquals(OLD_NODE_MODEL, ModelState.CREATED.getName(), train(oldClient, OLD_NODE_MODEL, old.getKey()));
         }
     }
 
     /**
-     * Runs the model APIs through each node and fails with one line for each operation that failed, so a single run
-     * shows which operations fail through which node versions.
+     * Runs the model APIs through each node and adds one entry to {@code failures} for each operation that failed, so
+     * a single run shows which operations fail through which node versions.
      */
-    private void assertModelApisThroughEveryNode(String round) throws Exception {
+    private void assertModelApisThroughEveryNode(String round, List<String> failures) throws Exception {
         Map<String, Map<String, Object>> nodes = nodes();
         String clusterManagerId = clusterManagerNodeId();
         Map<String, Object> clusterManager = nodes.get(clusterManagerId);
-        List<String> failures = new ArrayList<>();
         try (RestClient managerClient = nodeClient(clusterManager)) {
             for (Map.Entry<String, Map<String, Object>> node : nodes.entrySet()) {
-                String name = ((String) node.getValue().get("name")).toLowerCase(Locale.ROOT);
+                String name = nodeName(node.getValue());
                 String where = String.format(
                     Locale.ROOT,
                     "%s round, node %s on %s, cluster manager %s on %s",
@@ -79,37 +120,57 @@ public class ModelIT extends AbstractRollingUpgradeTestCase {
                     clusterManager.get("name"),
                     clusterManager.get("version")
                 );
-                String trainedModel = "bwc-model-" + round + "-trained-through-" + name;
-                String deletedModel = "bwc-model-" + round + "-deleted-through-" + name;
                 // Trained on the cluster manager, so the delete through this node is checked even if training through it fails.
-                assertEquals(where, ModelState.CREATED.getName(), train(managerClient, deletedModel, clusterManagerId));
+                String setup = train(managerClient, deletedModel(round, name), clusterManagerId);
                 List<String> nodeFailures;
                 try (RestClient nodeClient = nodeClient(node.getValue())) {
-                    nodeFailures = modelApiFailures(nodeClient, node.getKey(), trainedModel, deletedModel);
+                    nodeFailures = modelApiFailures(nodeClient, node.getKey(), round, name, ModelState.CREATED.getName().equals(setup));
+                }
+                if (!ModelState.CREATED.getName().equals(setup)) {
+                    nodeFailures.add(0, "training the model to delete through the cluster manager ended with " + setup);
                 }
                 logger.info("{}: {}", where, nodeFailures.isEmpty() ? "train, get, search and delete passed" : nodeFailures);
                 nodeFailures.forEach(failure -> failures.add(where + ": " + failure));
             }
         }
-        assertTrue(String.join("\n", failures), failures.isEmpty());
+    }
+
+    /** Deletes every model that this test trained; a model whose training failed earlier is already reported. */
+    private void deleteAllModels(List<String> failures) throws Exception {
+        List<String> modelIds = new ArrayList<>(List.of(INDEX_CREATING_MODEL, OLD_NODE_MODEL));
+        for (Map<String, Object> node : nodes().values()) {
+            ROUNDS.forEach(round -> modelIds.add(trainedModel(round, nodeName(node))));
+        }
+        for (String modelId : modelIds) {
+            Result delete = perform(client(), "DELETE", "/_plugins/_knn/models/" + modelId, null);
+            if (delete.status != 200 && delete.status != 404) {
+                failures.add("cleanup: delete of " + modelId + " returned " + delete);
+            }
+        }
     }
 
     /**
-     * Trains a model on the node behind the client, gets the old cluster model, searches the models and deletes a model
-     * through that node.
+     * Trains a model on the node behind the client, gets the model from an old node, searches the models and deletes a
+     * model through that node.
      *
+     * @param deletable false when the model to delete could not be trained, so the search and delete checks are skipped
      * @return one entry for each operation that failed, with its response
      */
-    private List<String> modelApiFailures(RestClient nodeClient, String nodeId, String trainedModel, String deletedModel) throws Exception {
+    private List<String> modelApiFailures(RestClient nodeClient, String nodeId, String round, String name, boolean deletable)
+        throws Exception {
         List<String> failures = new ArrayList<>();
-        String state = train(nodeClient, trainedModel, nodeId);
+        String state = train(nodeClient, trainedModel(round, name), nodeId);
         if (!ModelState.CREATED.getName().equals(state)) {
             failures.add("train ended with " + state);
         }
-        Result get = perform(nodeClient, "GET", "/_plugins/_knn/models/" + OLD_CLUSTER_MODEL, null);
+        Result get = perform(nodeClient, "GET", "/_plugins/_knn/models/" + OLD_NODE_MODEL, null);
         if (get.status != 200) {
-            failures.add("get of the old cluster model returned " + get);
+            failures.add("get of the model from an old node returned " + get);
         }
+        if (!deletable) {
+            return failures;
+        }
+        String deletedModel = deletedModel(round, name);
         String byId = "{\"query\":{\"ids\":{\"values\":[\"" + deletedModel + "\"]}}}";
         Result search = perform(nodeClient, "POST", "/_plugins/_knn/models/_search", byId);
         if (search.status != 200 || !search.body.contains("\"_id\":\"" + deletedModel + "\"")) {
@@ -148,22 +209,40 @@ public class ModelIT extends AbstractRollingUpgradeTestCase {
         if (train.status != 200) {
             return "train request " + train;
         }
-        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
-            Result get = perform(nodeClient, "GET", "/_plugins/_knn/models/" + modelId, null);
-            if (get.status != 200) {
-                return "get while training " + get;
-            }
-            Map<String, Object> model = createParser(MediaTypeRegistry.getDefaultMediaType().xContent(), get.body).map();
-            String state = (String) model.get(MODEL_STATE);
-            if (ModelState.FAILED.getName().equals(state)) {
-                return state + ": " + model.get(MODEL_ERROR);
-            }
-            if (!ModelState.TRAINING.getName().equals(state)) {
-                return state;
-            }
-            Thread.sleep(1000);
+        AtomicReference<String> result = new AtomicReference<>();
+        try {
+            assertBusy(() -> {
+                Result get = perform(nodeClient, "GET", "/_plugins/_knn/models/" + modelId, null);
+                if (get.status != 200) {
+                    result.set("get while training " + get);
+                    return;
+                }
+                Map<String, Object> model = createParser(MediaTypeRegistry.getDefaultMediaType().xContent(), get.body).map();
+                String state = (String) model.get(MODEL_STATE);
+                assertNotEquals("still training", ModelState.TRAINING.getName(), state);
+                result.set(ModelState.FAILED.getName().equals(state) ? state + ": " + model.get(MODEL_ERROR) : state);
+            }, 60, TimeUnit.SECONDS);
+        } catch (AssertionError e) {
+            return "training after 60 seconds";
         }
-        return "training after " + ATTEMPTS + " seconds";
+        return result.get();
+    }
+
+    private static String trainedModel(String round, String name) {
+        return "bwc-model-" + round + "-trained-through-" + name;
+    }
+
+    private static String deletedModel(String round, String name) {
+        return "bwc-model-" + round + "-deleted-through-" + name;
+    }
+
+    private static String nodeName(Map<String, Object> node) {
+        return ((String) node.get("name")).toLowerCase(Locale.ROOT);
+    }
+
+    /** The OpenSearch version of the old nodes, as the nodes API reports it. */
+    private String bwcVersion() {
+        return getBWCVersion().orElseThrow().replace("-SNAPSHOT", "");
     }
 
     private String clusterManagerNodeId() throws IOException {
