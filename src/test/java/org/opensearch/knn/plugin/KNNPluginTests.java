@@ -5,6 +5,16 @@
 
 package org.opensearch.knn.plugin;
 
+import org.opensearch.Version;
+import org.opensearch.cluster.ClusterName;
+import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
+import org.opensearch.cluster.node.DiscoveryNode;
+import org.opensearch.cluster.node.DiscoveryNodeRole;
+import org.opensearch.cluster.node.DiscoveryNodes;
+import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.core.common.transport.TransportAddress;
+import org.opensearch.knn.index.util.KNNClusterUtil;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.yaml.YamlXContent;
@@ -42,6 +52,32 @@ public class KNNPluginTests extends KNNTestCase {
     public void setUp() throws Exception {
         super.setUp();
         knnPlugin = new KNNPlugin();
+    }
+
+    public void testModelOperationsRunAsThePluginSubjectOnlyWhenEveryNodeIsOn3_11() {
+        KNNClusterUtil.instance().initialize(clusterWithNodes(Version.V_3_10_0, Version.V_3_11_0), mock(IndexNameExpressionResolver.class));
+        assertFalse("a 3.10 node grants the plugin subject nothing", KNNPlugin.everyNodeRunsThePluginSubject());
+
+        KNNClusterUtil.instance().initialize(clusterWithNodes(Version.V_3_11_0, Version.V_3_11_0), mock(IndexNameExpressionResolver.class));
+        assertTrue("every node is on 3.11", KNNPlugin.everyNodeRunsThePluginSubject());
+    }
+
+    private static ClusterService clusterWithNodes(Version... versions) {
+        DiscoveryNodes.Builder nodes = DiscoveryNodes.builder();
+        for (int i = 0; i < versions.length; i++) {
+            nodes.add(
+                new DiscoveryNode(
+                    "node-" + i,
+                    new TransportAddress(TransportAddress.META_ADDRESS, 9300 + i),
+                    Map.of(),
+                    DiscoveryNodeRole.BUILT_IN_ROLES,
+                    versions[i]
+                )
+            );
+        }
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(ClusterState.builder(ClusterName.DEFAULT).nodes(nodes).build());
+        return clusterService;
     }
 
     public void testLoadExtensions_whenSuccess() throws Exception {

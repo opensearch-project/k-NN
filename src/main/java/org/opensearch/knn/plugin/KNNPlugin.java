@@ -290,10 +290,7 @@ public class KNNPlugin extends Plugin
         this.repositoriesServiceSupplier = repositoriesServiceSupplier;
         // The identity service assigns subjects after every plugin has built its components, so this
         // wrapper cannot execute anything until assignSubject has run.
-        this.pluginClient = new PluginClient(
-            client,
-            () -> KNNClusterUtil.instance().getClusterMinVersion().onOrAfter(MINIMAL_VERSION_FOR_PLUGIN_SUBJECT)
-        );
+        this.pluginClient = new PluginClient(client, KNNPlugin::everyNodeRunsThePluginSubject);
         Lucene99ScorerPatcher.installOnce();
 
         // Initialize Native Memory loading strategies
@@ -525,6 +522,15 @@ public class KNNPlugin extends Plugin
     @Override
     public Collection<SystemIndexDescriptor> getSystemIndexDescriptors(Settings settings) {
         return ImmutableList.of(new SystemIndexDescriptor(MODEL_INDEX_NAME, "Index for storing models used for k-NN indices"));
+    }
+
+    /**
+     * Tells whether every node in the cluster runs the model index operations as the plugin subject.
+     *
+     * @return true when the minimum node version is {@code MINIMAL_VERSION_FOR_PLUGIN_SUBJECT} or later
+     */
+    static boolean everyNodeRunsThePluginSubject() {
+        return KNNClusterUtil.instance().getClusterMinVersion().onOrAfter(MINIMAL_VERSION_FOR_PLUGIN_SUBJECT);
     }
 
     /**
