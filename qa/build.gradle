@@ -70,27 +70,28 @@ allprojects {
 }
 
 // With -Dsecurity.enabled=true the BWC cluster runs the Security plugin: the old nodes run the plugin of the BWC
-// version, and each upgraded node runs the plugin of this build's OpenSearch version.
+// version, and each upgraded node runs the plugin of this build's OpenSearch version. Only the rolling upgrade
+// suite uses this; the restart upgrade suite runs without the Security plugin.
 boolean bwcSecurityEnabled = System.getProperty("security.enabled") != null
 
 configurations {
     bwcSecurityPlugin
-    currentSecurityPlugin
 }
 
 if (bwcSecurityEnabled) {
     dependencies {
         bwcSecurityPlugin "org.opensearch.plugin:opensearch-security:${knn_bwc_version_no_qualifier}.0${isSnapshot ? '-SNAPSHOT' : ''}@zip"
-        currentSecurityPlugin "org.opensearch.plugin:opensearch-security:${opensearch_build}@zip"
     }
 }
 
-ext {
+// Wraps a file that is known only when the task runs, as testclusters takes plugins.
+def pluginFile = { Closure<File> file -> project.layout.file(project.provider(file)) }
 
+ext {
     // Installs the Security plugin of the BWC version on every node of the old cluster, with its settings.
     configureBwcSecurity = { cluster ->
         if (bwcSecurityEnabled) {
-            cluster.plugin(project.layout.file(project.provider { configurations.bwcSecurityPlugin.singleFile }))
+            cluster.plugin(pluginFile { configurations.bwcSecurityPlugin.singleFile })
             rootProject.configureSecuritySettings(cluster)
         }
     }
@@ -100,20 +101,15 @@ ext {
     upgradedPlugins = { ->
         List plugins = []
         if (bwcSecurityEnabled) {
-            plugins.add(project.layout.file(project.provider { configurations.currentSecurityPlugin.singleFile }))
+            // The same Security plugin that the integration test cluster installs
+            plugins.add(pluginFile { rootProject.configurations.zipArchive.asFileTree.find { it.name.contains("opensearch-security") } })
         }
         plugins.add(rootProject.tasks.bundlePlugin.archiveFile)
         return plugins
     }
 
-    // Makes the test client connect over HTTPS as the admin user when security is on.
-    configureBwcTestClient = { task ->
-        if (bwcSecurityEnabled) {
-            task.systemProperty 'https', 'true'
-            task.systemProperty 'user', 'admin'
-            task.systemProperty 'password', 'admin'
-        }
-    }
+    // Makes the test client connect over HTTPS as the admin user when security is on, as the integration tests do.
+    configureBwcTestClient = { task -> rootProject.configureTestClientSecurity(task) }
 }
 
 // Task to pull k-NN plugin from archive
