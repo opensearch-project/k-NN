@@ -22,6 +22,11 @@ import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.knn.KNNRestTestCase;
 import org.opensearch.knn.indices.ModelState;
+import org.opensearch.knn.plugin.transport.DeleteModelAction;
+import org.opensearch.knn.plugin.transport.GetModelAction;
+import org.opensearch.knn.plugin.transport.TrainingJobRouteDecisionInfoAction;
+import org.opensearch.knn.plugin.transport.TrainingJobRouterAction;
+import org.opensearch.knn.plugin.transport.TrainingModelAction;
 
 import static org.junit.Assume.assumeTrue;
 import static org.opensearch.knn.common.KNNConstants.MODEL_INDEX_NAME;
@@ -78,11 +83,11 @@ public class ModelIndexSecurityIT extends KNNRestTestCase {
             Map.of(
                 "cluster_permissions",
                 List.of(
-                    "cluster:admin/knn_get_model_action",
-                    "cluster:admin/knn_delete_model_action",
-                    "cluster:admin/knn_training_job_route_decision_info_action",
-                    "cluster:admin/knn_training_job_router_action",
-                    "cluster:admin/knn_training_model_action"
+                    GetModelAction.NAME,
+                    DeleteModelAction.NAME,
+                    TrainingJobRouteDecisionInfoAction.NAME,
+                    TrainingJobRouterAction.NAME,
+                    TrainingModelAction.NAME
                 )
             )
         );
