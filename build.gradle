@@ -122,7 +122,12 @@ ext {
                 }
             }))
         }
+        configureSecuritySettings(cluster)
+    }
 
+    // Sets the demo certificates, the admin credentials and the Security plugin settings. The caller installs the
+    // Security plugin, so a BWC cluster can install the plugin of its own version.
+    configureSecuritySettings = { OpenSearchCluster cluster ->
         cluster.getNodes().forEach { node ->
             var creds = node.getCredentials()
             if (creds.isEmpty()) {
