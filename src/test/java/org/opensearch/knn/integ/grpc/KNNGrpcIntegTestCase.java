@@ -6,6 +6,7 @@
 package org.opensearch.knn.integ.grpc;
 
 import com.google.protobuf.ByteString;
+import org.junit.Before;
 import org.opensearch.core.xcontent.MediaType;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -23,7 +24,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import io.grpc.ManagedChannel;
-import org.junit.Before;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 
 import static io.grpc.internal.GrpcUtil.NOOP_PROXY_DETECTOR;
