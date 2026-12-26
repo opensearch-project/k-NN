@@ -122,7 +122,27 @@ ext {
                 }
             }))
         }
+        configureSecuritySettings(cluster)
+    }
 
+    // Passes https, user and password to a test task. With -Dsecurity.enabled they default to HTTPS as the admin user.
+    configureTestClientSecurity = { Task task ->
+        var is_https = System.getProperty("https")
+        var user = System.getProperty("user")
+        var password = System.getProperty("password")
+        if (System.getProperty("security.enabled") != null) {
+            is_https = is_https == null ? "true" : is_https
+            user = user == null ? "admin" : user
+            password = password == null ? "admin" : password
+        }
+        task.systemProperty("https", is_https)
+        task.systemProperty("user", user)
+        task.systemProperty("password", password)
+    }
+
+    // Sets the demo certificates, the admin credentials and the Security plugin settings. The caller installs the
+    // Security plugin, so a BWC cluster can install the plugin of its own version.
+    configureSecuritySettings = { OpenSearchCluster cluster ->
         cluster.getNodes().forEach { node ->
             var creds = node.getCredentials()
             if (creds.isEmpty()) {
@@ -695,21 +715,10 @@ def commonIntegTest(RestIntegTestTask task, project, integTestDependOnJniLib, op
     // allows integration test classes to access test resource from project root path
     task.systemProperty('project.root', project.rootDir.absolutePath)
 
-    var is_https = System.getProperty("https")
-    var user = System.getProperty("user")
-    var password = System.getProperty("password")
-
-    if (System.getProperty("security.enabled") != null) {
-        // If security is enabled, set is_https/user/password defaults
-        is_https = is_https == null ? "true" : is_https
-        user = user == null ? "admin" : user
-        password = password == null ? "admin" : password
-    }
-
-    task.systemProperty("https", is_https)
-    task.systemProperty("user", user)
-    task.systemProperty("password", password)
+    configureTestClientSecurity(task)
     task.systemProperty("test.exhaustive", System.getProperty("test.exhaustive"))
+    // Set by the secure cluster workflow, so SecureClusterIT fails if that job runs without the Security plugin
+    task.systemProperty("tests.security.required", System.getProperty("tests.security.required"))
 
     task.doFirst {
         // Tell the test JVM if the cluster JVM is running under a debugger so that tests can

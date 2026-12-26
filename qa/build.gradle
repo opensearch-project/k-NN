@@ -69,6 +69,49 @@ allprojects {
     }
 }
 
+// With -Dsecurity.enabled=true the BWC cluster runs the Security plugin: the old nodes run the plugin of the BWC
+// version, and each upgraded node runs the plugin of this build's OpenSearch version. Only the rolling upgrade
+// suite uses this; the restart upgrade suite runs without the Security plugin.
+boolean bwcSecurityEnabled = System.getProperty("security.enabled") != null
+
+configurations {
+    bwcSecurityPlugin
+}
+
+if (bwcSecurityEnabled) {
+    dependencies {
+        bwcSecurityPlugin "org.opensearch.plugin:opensearch-security:${knn_bwc_version_no_qualifier}.0${isSnapshot ? '-SNAPSHOT' : ''}@zip"
+    }
+}
+
+// Wraps a file that is known only when the task runs, as testclusters takes plugins.
+def pluginFile = { Closure<File> file -> project.layout.file(project.provider(file)) }
+
+ext {
+    // Installs the Security plugin of the BWC version on every node of the old cluster, with its settings.
+    configureBwcSecurity = { cluster ->
+        if (bwcSecurityEnabled) {
+            cluster.plugin(pluginFile { configurations.bwcSecurityPlugin.singleFile })
+            rootProject.configureSecuritySettings(cluster)
+        }
+    }
+
+    // Returns the plugins of an upgraded node: the current Security plugin when security is on, then the k-NN plugin
+    // of this build.
+    upgradedPlugins = { ->
+        List plugins = []
+        if (bwcSecurityEnabled) {
+            // The same Security plugin that the integration test cluster installs
+            plugins.add(pluginFile { rootProject.configurations.zipArchive.asFileTree.find { it.name.contains("opensearch-security") } })
+        }
+        plugins.add(rootProject.tasks.bundlePlugin.archiveFile)
+        return plugins
+    }
+
+    // Makes the test client connect over HTTPS as the admin user when security is on, as the integration tests do.
+    configureBwcTestClient = { task -> rootProject.configureTestClientSecurity(task) }
+}
+
 // Task to pull k-NN plugin from archive
 task pullBwcPlugin {
     doFirst {

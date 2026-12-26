@@ -93,6 +93,24 @@ public abstract class ODFERestTestCase extends OpenSearchRestTestCase {
         return builder.build();
     }
 
+    /**
+     * Returns a TLS strategy that trusts every certificate and host name, for the test cluster's demo certificates.
+     *
+     * @return the TLS strategy for a test client
+     */
+    protected static TlsStrategy trustAllTlsStrategy() {
+        try {
+            return ClientTlsStrategyBuilder.create()
+                .setHostnameVerifier(NoopHostnameVerifier.INSTANCE)
+                .setSslContext(SSLContextBuilder.create().loadTrustMaterial(null, (chains, authType) -> true).build())
+                // See https://issues.apache.org/jira/browse/HTTPCLIENT-2219
+                .setTlsDetailsFactory(sslEngine -> new TlsDetails(sslEngine.getSession(), sslEngine.getApplicationProtocol()))
+                .build();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     protected static void configureHttpsClient(RestClientBuilder builder, Settings settings) throws IOException {
         // Similar to client configuration with OpenSearch:
         // https://github.com/opensearch-project/OpenSearch/blob/2.11.1/test/framework/src/main/java/org/opensearch/test/rest/OpenSearchRestTestCase.java#L841-L863
@@ -105,20 +123,10 @@ public abstract class ODFERestTestCase extends OpenSearchRestTestCase {
             BasicCredentialsProvider credentialsProvider = new BasicCredentialsProvider();
             final AuthScope anyScope = new AuthScope(null, -1);
             credentialsProvider.setCredentials(anyScope, new UsernamePasswordCredentials(userName, password.toCharArray()));
-            try {
-                final TlsStrategy tlsStrategy = ClientTlsStrategyBuilder.create()
-                    .setHostnameVerifier(NoopHostnameVerifier.INSTANCE)
-                    .setSslContext(SSLContextBuilder.create().loadTrustMaterial(null, (chains, authType) -> true).build())
-                    // See https://issues.apache.org/jira/browse/HTTPCLIENT-2219
-                    .setTlsDetailsFactory(sslEngine -> new TlsDetails(sslEngine.getSession(), sslEngine.getApplicationProtocol()))
-                    .build();
-                final PoolingAsyncClientConnectionManager connectionManager = PoolingAsyncClientConnectionManagerBuilder.create()
-                    .setTlsStrategy(tlsStrategy)
-                    .build();
-                return httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider).setConnectionManager(connectionManager);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
+            final PoolingAsyncClientConnectionManager connectionManager = PoolingAsyncClientConnectionManagerBuilder.create()
+                .setTlsStrategy(trustAllTlsStrategy())
+                .build();
+            return httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider).setConnectionManager(connectionManager);
         });
         Map<String, String> headers = ThreadContext.buildDefaultHeaders(settings);
         Header[] defaultHeaders = new Header[headers.size()];
