@@ -33,12 +33,8 @@ import java.util.function.BooleanSupplier;
  * runs as, this client behaves like the client it wraps, including which failures are thrown and which
  * reach the listener.
  * <p>
- * The Security plugin grants the subject its privileges on each node from the k-NN plugin of that node, and the
- * cluster manager evaluates the requests forwarded to it again. A node on a version that does not run k-NN as a
- * plugin subject grants the subject nothing, so while such a node is in the cluster, actions run with an empty
- * thread context instead, as they do on that version. This covers every action the client runs, including
- * {@code RemoveModelFromCacheAction}, {@code UpdateModelMetadataAction} and {@code UpdateModelGraveyardAction}. Earlier
- * versions started those from the listener of a stashed model index call, so they also ran with an empty context.
+ * While a node in the cluster does not support the plugin subject, every action runs with an empty thread context
+ * instead, and the listener still gets the caller's context.
  */
 public final class PluginClient extends FilterClient {
 
@@ -47,15 +43,6 @@ public final class PluginClient extends FilterClient {
     // Set once, from assignSubject, on a different thread from the actions that read it.
     private final AtomicReference<PluginSubject> subject = new AtomicReference<>();
     private final BooleanSupplier runAsSubject;
-
-    /**
-     * Wraps a client so its actions always run as the plugin subject, which is assigned later.
-     *
-     * @param delegate the client whose actions this wraps
-     */
-    public PluginClient(Client delegate) {
-        this(delegate, () -> true);
-    }
 
     /**
      * Wraps a client so its actions run as the plugin subject, which is assigned later, whenever every node in the
