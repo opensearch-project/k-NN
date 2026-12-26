@@ -5,8 +5,6 @@
 
 package org.opensearch.knn.index.util;
 
-import java.util.Locale;
-
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import lombok.NonNull;
@@ -22,6 +20,7 @@ import org.opensearch.search.pipeline.SearchPipelineService;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +33,7 @@ public class KNNClusterUtil {
     private ClusterService clusterService;
     private static KNNClusterUtil instance;
     private IndexNameExpressionResolver indexNameExpressionResolver;
+    private final AtomicBoolean minVersionFailureLogged = new AtomicBoolean();
     @Setter
     private SearchPipelineService searchPipelineService;
 
@@ -66,14 +66,20 @@ public class KNNClusterUtil {
         try {
             return this.clusterService.state().getNodes().getMinNodeVersion();
         } catch (Exception exception) {
-            log.error(
-                String.format(
-                    Locale.ROOT,
-                    "Failed to get cluster minimum node version, returning current node version %s instead.",
-                    Version.CURRENT
-                ),
-                exception
-            );
+            // Callers ask for every model operation, so a cluster service that is not ready is reported once.
+            if (minVersionFailureLogged.compareAndSet(false, true)) {
+                log.warn(
+                    "Failed to get cluster minimum node version, returning current node version {} instead: {}",
+                    Version.CURRENT,
+                    exception.toString()
+                );
+            } else {
+                log.debug(
+                    "Failed to get cluster minimum node version, returning current node version {} instead",
+                    Version.CURRENT,
+                    exception
+                );
+            }
             return Version.CURRENT;
         }
     }
