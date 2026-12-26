@@ -44,8 +44,9 @@ public class ModelIndexSecurityIT extends KNNRestTestCase {
     private static final String READER = "knn_model_it_reader";
     /** Read and scroll on the training index and no k-NN actions. */
     private static final String NO_KNN = "knn_model_it_none";
-    /** knn_full_access and read on the training index, without the scroll actions. */
+    /** The k-NN actions of knn_full_access and read on the training index, without the scroll actions. */
     private static final String NO_SCROLL = "knn_model_it_no_scroll";
+    private static final String KNN_ACTIONS_ROLE = "knn_model_it_knn_actions";
     private static final String DATA_ROLE = "knn_model_it_data";
     private static final String READ_ONLY_DATA_ROLE = "knn_model_it_read_only_data";
 
@@ -71,7 +72,21 @@ public class ModelIndexSecurityIT extends KNNRestTestCase {
             Map.of("index_permissions", List.of(Map.of("index_patterns", List.of(TRAINING_INDEX), "allowed_actions", List.of("read"))))
         );
         createUser(FULL, List.of("knn_full_access", DATA_ROLE));
-        createUser(NO_SCROLL, List.of("knn_full_access", READ_ONLY_DATA_ROLE));
+        // Lists the k-NN actions itself, so the user lacks scroll even where knn_full_access grants it.
+        put(
+            "/_plugins/_security/api/roles/" + KNN_ACTIONS_ROLE,
+            Map.of(
+                "cluster_permissions",
+                List.of(
+                    "cluster:admin/knn_get_model_action",
+                    "cluster:admin/knn_delete_model_action",
+                    "cluster:admin/knn_training_job_route_decision_info_action",
+                    "cluster:admin/knn_training_job_router_action",
+                    "cluster:admin/knn_training_model_action"
+                )
+            )
+        );
+        createUser(NO_SCROLL, List.of(KNN_ACTIONS_ROLE, READ_ONLY_DATA_ROLE));
         createUser(READER, List.of("knn_read_access"));
         createUser(NO_KNN, List.of(DATA_ROLE));
         for (String user : List.of(FULL, READER, NO_KNN, NO_SCROLL)) {
@@ -88,6 +103,7 @@ public class ModelIndexSecurityIT extends KNNRestTestCase {
             for (String user : List.of(FULL, READER, NO_KNN, NO_SCROLL)) {
                 deleteIfPresent("/_plugins/_security/api/internalusers/" + user);
             }
+            deleteIfPresent("/_plugins/_security/api/roles/" + KNN_ACTIONS_ROLE);
             deleteIfPresent("/_plugins/_security/api/roles/" + DATA_ROLE);
             deleteIfPresent("/_plugins/_security/api/roles/" + READ_ONLY_DATA_ROLE);
         }
