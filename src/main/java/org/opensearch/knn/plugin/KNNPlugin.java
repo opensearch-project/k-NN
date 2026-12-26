@@ -7,7 +7,6 @@ package org.opensearch.knn.plugin;
 
 import com.google.common.collect.ImmutableList;
 import org.opensearch.action.ActionRequest;
-import org.opensearch.Version;
 import org.opensearch.cluster.NamedDiff;
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.cluster.metadata.Metadata;
@@ -64,6 +63,7 @@ import org.opensearch.knn.index.query.lucenelib.ExpandNestedDocsQuery;
 import org.opensearch.knn.index.query.nativelib.NativeEngineKnnVectorQuery;
 import org.opensearch.knn.index.query.parser.KNNQueryBuilderParser;
 import org.opensearch.knn.index.store.DirectIOPrefetchExecutor;
+import org.opensearch.knn.index.util.IndexUtil;
 import org.opensearch.knn.index.util.KNNClusterUtil;
 import org.opensearch.knn.indices.ModelCache;
 import org.opensearch.knn.indices.ModelDao;
@@ -217,9 +217,6 @@ public class KNNPlugin extends Plugin
         RestoreListenerPlugin {
 
     public static final String LEGACY_KNN_BASE_URI = "/_opendistro/_knn";
-    // The first version that runs the model index operations as the plugin subject. A node on an earlier version has
-    // no privileges for that subject, so until every node is on this version the operations run as they did before.
-    private static final Version MINIMAL_VERSION_FOR_PLUGIN_SUBJECT = Version.V_3_11_0;
     public static final String KNN_BASE_URI = "/_plugins/_knn";
 
     private KNNStats knnStats;
@@ -290,7 +287,7 @@ public class KNNPlugin extends Plugin
         this.repositoriesServiceSupplier = repositoriesServiceSupplier;
         // The identity service assigns subjects after every plugin has built its components, so this
         // wrapper cannot execute anything until assignSubject has run.
-        this.pluginClient = new PluginClient(client, KNNPlugin::everyNodeRunsThePluginSubject);
+        this.pluginClient = new PluginClient(client, () -> IndexUtil.isClusterOnOrAfterMinRequiredVersion(IndexUtil.PLUGIN_SUBJECT_KEY));
         Lucene99ScorerPatcher.installOnce();
 
         // Initialize Native Memory loading strategies
@@ -522,15 +519,6 @@ public class KNNPlugin extends Plugin
     @Override
     public Collection<SystemIndexDescriptor> getSystemIndexDescriptors(Settings settings) {
         return ImmutableList.of(new SystemIndexDescriptor(MODEL_INDEX_NAME, "Index for storing models used for k-NN indices"));
-    }
-
-    /**
-     * Tells whether every node in the cluster runs the model index operations as the plugin subject.
-     *
-     * @return true when the minimum node version is {@code MINIMAL_VERSION_FOR_PLUGIN_SUBJECT} or later
-     */
-    static boolean everyNodeRunsThePluginSubject() {
-        return KNNClusterUtil.instance().getClusterMinVersion().onOrAfter(MINIMAL_VERSION_FOR_PLUGIN_SUBJECT);
     }
 
     /**
