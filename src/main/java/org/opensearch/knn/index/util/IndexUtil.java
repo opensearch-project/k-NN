@@ -74,6 +74,9 @@ public class IndexUtil {
     private static final Version MINIMAL_SUPPORTED_VERSION_FOR_NULL_K = Version.V_3_3_0;
     private static final Version MINIMAL_RESCORE_ENABLED_FEATURE = Version.V_3_7_0;
     private static final Version MINIMAL_GENERIC_METHOD_PARAMETERS_FEATURE = Version.V_3_9_0;
+    // The first version that runs the model index operations as the plugin subject
+    private static final Version MINIMAL_PLUGIN_SUBJECT_FEATURE = Version.V_3_11_0;
+    public static final String PLUGIN_SUBJECT_KEY = "plugin_subject";
     // public so neural search can access it
     public static final Map<String, Version> minimalRequiredVersionMap = initializeMinimalRequiredVersionMap();
     public static final Set<VectorDataType> VECTOR_DATA_TYPES_NOT_SUPPORTING_ENCODERS = Set.of(VectorDataType.BINARY, VectorDataType.BYTE);
@@ -447,6 +450,7 @@ public class IndexUtil {
                 put(KNNConstants.TOP_LEVEL_ENGINE_FEATURE, MINIMAL_TOP_LEVEL_ENGINE_FEATURE);
                 put(KNNConstants.NULL_K, MINIMAL_SUPPORTED_VERSION_FOR_NULL_K);
                 put(KNNConstants.GENERIC_METHOD_PARAMETERS_FEATURE, MINIMAL_GENERIC_METHOD_PARAMETERS_FEATURE);
+                put(PLUGIN_SUBJECT_KEY, MINIMAL_PLUGIN_SUBJECT_FEATURE);
             }
         };
 
