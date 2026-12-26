@@ -6,7 +6,7 @@
 package org.opensearch.knn.integ.grpc;
 
 import com.google.protobuf.ByteString;
-import org.junit.Before;
+import org.junit.BeforeClass;
 import org.opensearch.core.xcontent.MediaType;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -47,9 +47,9 @@ public abstract class KNNGrpcIntegTestCase extends KNNRestTestCase {
      * Skips on a cluster with the Security plugin, which rejects the plaintext channel these tests open because
      * it carries no credentials.
      */
-    @Before
-    public void skipWithSecurity() {
-        assumeFalse("gRPC tests send no credentials, which the Security plugin rejects", isHttps());
+    @BeforeClass
+    public static void skipWithSecurity() {
+        assumeFalse("gRPC tests send no credentials, which the Security plugin rejects", Boolean.parseBoolean(System.getProperty("https")));
     }
 
     protected int grpcPort() {

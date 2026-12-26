@@ -5,15 +5,9 @@
 
 package org.opensearch.knn.integ;
 
-import java.io.IOException;
-
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
-import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
-import org.apache.hc.core5.reactor.ssl.TlsDetails;
-import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.opensearch.client.Request;
 import org.opensearch.client.ResponseException;
 import org.opensearch.client.RestClient;
@@ -51,25 +45,13 @@ public class SecureClusterIT extends KNNRestTestCase {
         return components.lines().map(String::trim).anyMatch("opensearch-security"::equals);
     }
 
-    private RestClient clientWithoutCredentials() throws IOException {
-        return RestClient.builder(getClusterHosts().toArray(new HttpHost[0])).setHttpClientConfigCallback(httpClientBuilder -> {
-            try {
-                return httpClientBuilder.setConnectionManager(
-                    PoolingAsyncClientConnectionManagerBuilder.create()
-                        .setTlsStrategy(
-                            ClientTlsStrategyBuilder.create()
-                                .setHostnameVerifier(NoopHostnameVerifier.INSTANCE)
-                                .setSslContext(SSLContextBuilder.create().loadTrustMaterial(null, (chains, authType) -> true).build())
-                                .setTlsDetailsFactory(
-                                    sslEngine -> new TlsDetails(sslEngine.getSession(), sslEngine.getApplicationProtocol())
-                                )
-                                .build()
-                        )
-                        .build()
-                );
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        }).build();
+    private RestClient clientWithoutCredentials() {
+        return RestClient.builder(getClusterHosts().toArray(new HttpHost[0]))
+            .setHttpClientConfigCallback(
+                httpClientBuilder -> httpClientBuilder.setConnectionManager(
+                    PoolingAsyncClientConnectionManagerBuilder.create().setTlsStrategy(trustAllTlsStrategy()).build()
+                )
+            )
+            .build();
     }
 }
