@@ -27,6 +27,7 @@ import org.opensearch.knn.indices.ModelState;
 import static org.opensearch.knn.TestUtils.KNN_BWC_PREFIX;
 import static org.opensearch.knn.common.KNNConstants.MODEL_ERROR;
 import static org.opensearch.knn.common.KNNConstants.MODEL_STATE;
+import static org.opensearch.knn.index.KNNSettings.MODEL_INDEX_NUMBER_OF_REPLICAS;
 
 /**
  * Trains, reads, searches and deletes models through every node in each mixed and upgraded round of the rolling
@@ -87,6 +88,9 @@ public class ModelIT extends AbstractRollingUpgradeTestCase {
             .filter(node -> bwcVersion().equals(node.getValue().get("version")))
             .findFirst()
             .orElseThrow();
+        // A primary on the upgraded node cannot get a replica on an older node, so the model index is created without
+        // a replica, and the other tests of this round still find the cluster green.
+        updateClusterSettings(MODEL_INDEX_NUMBER_OF_REPLICAS, 0);
         try (RestClient upgradedClient = nodeClient(upgraded.getValue())) {
             String state = train(upgradedClient, INDEX_CREATING_MODEL, upgraded.getKey());
             if (!ModelState.CREATED.getName().equals(state)) {
@@ -94,6 +98,8 @@ public class ModelIT extends AbstractRollingUpgradeTestCase {
                     "mixed-first round, model index created through " + upgraded.getValue().get("name") + ": train ended with " + state
                 );
             }
+        } finally {
+            updateClusterSettings(MODEL_INDEX_NUMBER_OF_REPLICAS, null);
         }
         try (RestClient oldClient = nodeClient(old.getValue())) {
             assertEquals(OLD_NODE_MODEL, ModelState.CREATED.getName(), train(oldClient, OLD_NODE_MODEL, old.getKey()));
