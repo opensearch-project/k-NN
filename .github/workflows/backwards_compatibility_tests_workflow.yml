@@ -143,6 +143,8 @@ jobs:
         # With security, every node runs the Security plugin of its own version. Upgrades from 2.x run without it.
         security: [ false, true ]
         exclude:
+          # The upgrade from 2.x with the Security plugin crosses a major version of the Security plugin and has
+          # not been run with this setup yet, so only the 3.x versions run with security.
           - bwc_version: "2.20.0-SNAPSHOT"
             security: true
 
