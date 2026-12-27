@@ -5,6 +5,7 @@
 
 package org.opensearch.knn.index.codec.nativeindex;
 
+import org.apache.lucene.index.MergeAbortChecker;
 import lombok.SneakyThrows;
 import org.apache.lucene.codecs.hnsw.FlatFieldVectorsWriter;
 import org.apache.lucene.codecs.hnsw.FlatVectorsReader;
@@ -316,6 +317,112 @@ public class MemOptimizedScalarQuantizedIndexBuildStrategyTests extends KNNTestC
                 () -> JNIService.writeIndex(any(), anyLong(), any(KNNEngine.class), anyMap(), eq(true)),
                 Mockito.never()
             );
+        }
+    }
+
+    /**
+     * Regression test for https://github.com/opensearch-project/k-NN/issues/3767 on the 1-bit SQ path. FaissSQHnsw
+     * inherits the Faiss binary HNSW add loop, which has to poll the merge interrupt callback (faiss patch 0011);
+     * without it the aborted merge builds the whole graph and never throws.
+     */
+    @SneakyThrows
+    public void testBuildAndWriteIndex_whenMergeAborted_thenAbortsBuild() {
+        final int dimension = 1024;
+        // Enough vectors for the native build to reach its interrupt poll period several times
+        final int numVectors = 4000;
+        final int[] docIds = sequentialDocIds(numVectors);
+        final int maxDoc = numVectors;
+        final float[][] vectors = generateRandomVectors(numVectors, dimension);
+        final byte[] segmentId = StringHelper.randomId();
+
+        try (Directory directory = newDirectory()) {
+            final FieldInfo fieldInfo = createFieldInfo(VectorSimilarityFunction.EUCLIDEAN, dimension);
+            final FieldInfos fieldInfos = new FieldInfos(new FieldInfo[] { fieldInfo });
+            final SegmentInfo segmentInfo = new SegmentInfo(
+                directory,
+                Version.LATEST,
+                Version.LATEST,
+                SEGMENT_NAME,
+                maxDoc,
+                false,
+                false,
+                null,
+                Collections.emptyMap(),
+                segmentId,
+                Collections.emptyMap(),
+                null
+            );
+            final SegmentWriteState writeState = new SegmentWriteState(
+                InfoStream.NO_OUTPUT,
+                directory,
+                segmentInfo,
+                fieldInfos,
+                null,
+                IOContext.DEFAULT,
+                FIELD_NAME
+            );
+
+            final Lucene104ScalarQuantizedVectorsFormat sqFormat = new Lucene104ScalarQuantizedVectorsFormat(SINGLE_BIT_QUERY_NIBBLE);
+            final DocsWithFieldSet docsWithFieldSet;
+            final Map<Integer, float[]> docIdToVector = new HashMap<>();
+            try (FlatVectorsWriter flatWriter = sqFormat.fieldsWriter(writeState)) {
+                final FlatFieldVectorsWriter fieldWriter = flatWriter.addField(fieldInfo);
+                for (int i = 0; i < vectors.length; i++) {
+                    fieldWriter.addValue(docIds[i], vectors[i]);
+                    docIdToVector.put(docIds[i], vectors[i]);
+                }
+                docsWithFieldSet = fieldWriter.getDocsWithFieldSet();
+                flatWriter.flush(maxDoc, null);
+                flatWriter.finish();
+            }
+
+            final Map<String, Object> parameters = buildIndexParameters(SpaceType.L2.getValue(), 1);
+            ((Map<String, Object>) parameters.get("parameters")).put("ef_construction", 512);
+            final String faissFileName = SEGMENT_NAME + "_" + FIELD_NAME + ".faiss";
+
+            final SegmentReadState readState = new SegmentReadState(
+                writeState.directory,
+                writeState.segmentInfo,
+                writeState.fieldInfos,
+                writeState.context,
+                writeState.segmentSuffix
+            );
+
+            try (
+                final FlatVectorsReader flatVectorsReader = sqFormat.fieldsReader(readState);
+                final IndexOutput indexOutput = directory.createOutput(faissFileName, IOContext.DEFAULT);
+                final MockedStatic<MergeAbortChecker> mergeAbortChecker = Mockito.mockStatic(MergeAbortChecker.class)
+            ) {
+                mergeAbortChecker.when(MergeAbortChecker::isMergeAborted).thenReturn(true);
+
+                final FloatVectorValues floatVectorValues = flatVectorsReader.getFloatVectorValues(FIELD_NAME);
+                final java.lang.reflect.Field f = floatVectorValues.getClass().getDeclaredField("quantizedVectorValues");
+                f.setAccessible(true);
+                final QuantizedByteVectorValues quantizedValues = (QuantizedByteVectorValues) f.get(floatVectorValues);
+
+                final BuildIndexParams buildIndexParams = BuildIndexParams.builder()
+                    .field(fieldInfo.getName())
+                    .knnEngine(KNNEngine.FAISS)
+                    .indexOutputWithBuffer(new IndexOutputWithBuffer(indexOutput))
+                    .vectorDataType(VectorDataType.FLOAT)
+                    .indexParameters(parameters)
+                    .knnVectorValuesSupplier(
+                        () -> KNNVectorValuesFactory.getVectorValues(VectorDataType.FLOAT, docsWithFieldSet, docIdToVector)
+                    )
+                    .totalLiveDocs(numVectors)
+                    .segmentWriteState(writeState)
+                    .quantizedByteVectorValues(quantizedValues)
+                    .build();
+
+                expectThrows(
+                    IndexBuildAbortedException.class,
+                    () -> MemOptimizedScalarQuantizedIndexBuildStrategy.getInstance().buildAndWriteIndex(buildIndexParams)
+                );
+                mergeAbortChecker.verify(MergeAbortChecker::isMergeAborted, Mockito.atLeastOnce());
+            }
+
+            // The aborted build must not have written an index
+            assertEquals(0, directory.fileLength(faissFileName));
         }
     }
 

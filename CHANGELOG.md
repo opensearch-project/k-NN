@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Fix Windows JNI build with CMake 4.5.0 by replacing `--parallel` flag with `-- -j` in `buildJniLib` task [#3713](https://github.com/opensearch-project/k-NN/pull/3713)
 
 ### Bug Fixes
+* Poll the merge abort callback inside the Faiss binary HNSW graph build so aborting a merge on a BQ or 1/2/4-bit SQ index no longer runs the build to completion [#3767](https://github.com/opensearch-project/k-NN/issues/3767)
 * Reject `rescore` on byte vector fields with a validation error instead of failing with a `NullPointerException` on the Lucene engine [#3672](https://github.com/opensearch-project/k-NN/pull/3672)
 * Back off on throttled remote build status polls instead of failing the build [#3737](https://github.com/opensearch-project/k-NN/pull/3737)
 * Re-apply the AVX512 SPR FP16 bulk similarity chunked prefetch from #3341, lost in #3190 [#3732](https://github.com/opensearch-project/k-NN/pull/3732)

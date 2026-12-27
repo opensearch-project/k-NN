@@ -613,7 +613,18 @@ JNIEXPORT void JNICALL Java_org_opensearch_knn_jni_FaissService_addDocsToSQIndex
 
         // Keep building HNSW
         binaryIdMap->add_with_ids(numDocs, vecPtr, &docIds[0]);
-    } catch (...) {
+    }
+    catch (const faiss::FaissException& e) {
+        // Same mapping as insertToBinaryIndex: an aborted merge interrupts the HNSW build
+        std::string errormsg = e.msg;
+        std::size_t found = errormsg.find("computation interrupted");
+        if (found != std::string::npos) {
+            jniUtil.CatchIndexBuildAbortExceptionAndThrowJava(env);
+        } else {
+            jniUtil.CatchCppExceptionAndThrowJava(env);
+        }
+    }
+    catch (...) {
         jniUtil.CatchCppExceptionAndThrowJava(env);
     }
 }
