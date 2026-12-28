@@ -623,6 +623,63 @@ public class DerivedSourceIT extends DerivedSourceTestCase {
     }
 
     @SneakyThrows
+    public void testSourceFiltering_whenPatternNamesParentOfVectorField_thenReturnsVector() {
+        for (String parentType : new String[] { "object", "nested" }) {
+            String indexName = getIndexName("source-filtering", "parent-" + parentType, false);
+
+            XContentBuilder mappingBuilder = XContentFactory.jsonBuilder()
+                .startObject()
+                .startObject(KNNConstants.PROPERTIES)
+                .startObject("obj")
+                .field(KNNConstants.TYPE, parentType)
+                .startObject(KNNConstants.PROPERTIES)
+                .startObject("tag")
+                .field(KNNConstants.TYPE, "keyword")
+                .endObject()
+                .startObject("vec")
+                .field(KNNConstants.TYPE, KNNConstants.TYPE_KNN_VECTOR)
+                .field(KNNConstants.DIMENSION, 3);
+            addCompressionMappingFields(mappingBuilder);
+            mappingBuilder.endObject().endObject().endObject().endObject().endObject();
+
+            createKnnIndex(
+                indexName,
+                Settings.builder().put("index.knn", true).put("index.knn.derived_source.enabled", true).build(),
+                mappingBuilder.toString()
+            );
+
+            XContentBuilder docBuilder = XContentFactory.jsonBuilder()
+                .startObject()
+                .startObject("obj")
+                .field("tag", "a")
+                .array("vec", 1.0f, 2.0f, 3.0f)
+                .endObject()
+                .endObject();
+            addKnnDoc(indexName, "1", docBuilder.toString());
+            refreshIndex(indexName);
+
+            // The include names the parent, so the whole subtree comes back with the real vector, not the placeholder
+            Map<String, Object> obj = searchAndGetParentObject(indexName, new String[] { "obj" }, null);
+            assertEquals(parentType, List.of(1.0, 2.0, 3.0), obj.get("vec"));
+            assertEquals(parentType, "a", obj.get("tag"));
+
+            // A sibling exclude under the same parent keeps the vector
+            obj = searchAndGetParentObject(indexName, new String[] { "obj" }, new String[] { "obj.tag" });
+            assertEquals(parentType, List.of(1.0, 2.0, 3.0), obj.get("vec"));
+            assertFalse(parentType, obj.containsKey("tag"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> searchAndGetParentObject(String indexName, String[] includes, String[] excludes) throws IOException {
+        Map<String, Object> responseMap = entityAsMap(searchWithSourceIncludesExcludes(indexName, includes, excludes));
+        List<Map<String, Object>> hits = (List<Map<String, Object>>) ((Map<String, Object>) responseMap.get("hits")).get("hits");
+        assertEquals(1, hits.size());
+        Object obj = ((Map<String, Object>) hits.get(0).get("_source")).get("obj");
+        return (Map<String, Object>) (obj instanceof List ? ((List<Object>) obj).get(0) : obj);
+    }
+
+    @SneakyThrows
     public void testDerivedSource_whenParentHasManyNestedDocs_thenReturnsOwnVectors() {
         String indexName = getIndexName("derived-source", "many-nested-docs", false);
         int dimension = 3;
