@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Infrastructure
 * Upgrade JaCoCo to 0.8.16 across projects to use ASM 9.11.1 [#3666](https://github.com/opensearch-project/k-NN/pull/3666)
 * Fix Windows JNI build with CMake 4.5.0 by replacing `--parallel` flag with `-- -j` in `buildJniLib` task [#3713](https://github.com/opensearch-project/k-NN/pull/3713)
+* Add JMH micro-benchmarks that read vector data through Direct I/O, mmap and NIOFS [#PR_NUMBER](https://github.com/opensearch-project/k-NN/pull/PR_NUMBER)
 
 ### Bug Fixes
 * Poll the merge abort callback inside the Faiss binary HNSW graph build so aborting a merge on a BQ or 1/2/4-bit SQ index no longer runs the build to completion [#3767](https://github.com/opensearch-project/k-NN/issues/3767)
