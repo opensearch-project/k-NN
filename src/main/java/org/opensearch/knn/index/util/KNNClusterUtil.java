@@ -5,13 +5,12 @@
 
 package org.opensearch.knn.index.util;
 
-import java.util.Locale;
-
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 import lombok.NonNull;
 import lombok.Setter;
 import lombok.extern.log4j.Log4j2;
+import org.apache.logging.log4j.Level;
 import org.opensearch.Version;
 import org.opensearch.action.IndicesRequest;
 import org.opensearch.cluster.metadata.IndexMetadata;
@@ -22,6 +21,7 @@ import org.opensearch.search.pipeline.SearchPipelineService;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +34,7 @@ public class KNNClusterUtil {
     private ClusterService clusterService;
     private static KNNClusterUtil instance;
     private IndexNameExpressionResolver indexNameExpressionResolver;
+    private final AtomicBoolean minVersionFailureLogged = new AtomicBoolean();
     @Setter
     private SearchPipelineService searchPipelineService;
 
@@ -64,14 +65,16 @@ public class KNNClusterUtil {
      */
     public Version getClusterMinVersion() {
         try {
-            return this.clusterService.state().getNodes().getMinNodeVersion();
+            Version minVersion = this.clusterService.state().getNodes().getMinNodeVersion();
+            minVersionFailureLogged.compareAndSet(true, false);
+            return minVersion;
         } catch (Exception exception) {
-            log.error(
-                String.format(
-                    Locale.ROOT,
-                    "Failed to get cluster minimum node version, returning current node version %s instead.",
-                    Version.CURRENT
-                ),
+            // This runs on hot paths, so each period of failures logs WARN once and DEBUG after that.
+            Level level = minVersionFailureLogged.compareAndSet(false, true) ? Level.WARN : Level.DEBUG;
+            log.log(
+                level,
+                "Failed to get cluster minimum node version, returning current node version {} instead",
+                Version.CURRENT,
                 exception
             );
             return Version.CURRENT;

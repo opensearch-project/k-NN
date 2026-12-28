@@ -135,9 +135,10 @@ public class DirectIOIT extends KNNRestTestCase {
         final String offExact = exactSearch("direct-io-pair-off", offVectors[2], 2);
         assertEquals(parseIds(offExact), parseIds(onExact));
         assertScoresEqualWithinUlps(parseScores(offExact), parseScores(onExact), "two indices, one on and one off");
-        // The wildcard rollback of the design, which must leave the answers alone.
+        // The wildcard rollback of the design, which must leave the answers alone. The pattern names only this test's
+        // indices, because with the Security plugin a settings update on `*` also reaches the protected system indices.
         final String onBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
-        setDirectIO("*", false);
+        setDirectIO("direct-io-pair-*", false);
         final String afterBody = knnSearch("direct-io-pair-on", FIELD_NAME, onVectors[2], K);
         assertEquals(parseIds(onBody), parseIds(afterBody));
         assertScoresEqualWithinUlps(parseScores(onBody), parseScores(afterBody), "after the wildcard rollback");
