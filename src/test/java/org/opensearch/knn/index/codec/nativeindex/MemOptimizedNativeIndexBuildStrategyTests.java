@@ -5,6 +5,15 @@
 
 package org.opensearch.knn.index.codec.nativeindex;
 
+import org.apache.lucene.index.MergeAbortChecker;
+import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.IOContext;
+import org.apache.lucene.store.IndexOutput;
+import org.opensearch.knn.common.KNNConstants;
+import org.opensearch.knn.index.SpaceType;
+import org.opensearch.knn.quantization.enums.ScalarQuantizationType;
+import org.opensearch.knn.quantization.models.quantizationParams.ScalarQuantizationParams;
+import org.opensearch.knn.quantization.models.quantizationState.OneBitScalarQuantizationState;
 import lombok.SneakyThrows;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -22,9 +31,12 @@ import org.opensearch.knn.index.vectorvalues.TestVectorValues;
 import org.opensearch.knn.jni.JNIService;
 import org.opensearch.knn.quantization.models.quantizationOutput.QuantizationOutput;
 import org.opensearch.knn.quantization.models.quantizationState.QuantizationState;
-import org.opensearch.test.OpenSearchTestCase;
+import org.opensearch.knn.KNNTestCase;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Random;
 import java.util.List;
 import java.util.Map;
 
@@ -34,7 +46,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-public class MemOptimizedNativeIndexBuildStrategyTests extends OpenSearchTestCase {
+public class MemOptimizedNativeIndexBuildStrategyTests extends KNNTestCase {
 
     @SneakyThrows
     public void testBuildAndWrite() {
@@ -671,6 +683,72 @@ public class MemOptimizedNativeIndexBuildStrategyTests extends OpenSearchTestCas
             // Then - the abort propagates unchanged and we do NOT free (writeIndex already did)
             assertEquals("Build aborted", abortedException.getMessage());
             mockedJNIService.verify(() -> JNIService.free(Mockito.anyLong(), Mockito.any(KNNEngine.class)), times(0));
+        }
+    }
+
+    /**
+     * Regression test for https://github.com/opensearch-project/k-NN/issues/3767, on the path a
+     * {@code mode: on_disk} binary-quantized field takes: quantize on the fly, transfer off-heap, build a Faiss
+     * {@code IndexBinaryHNSW} through the real JNI. The Faiss binary HNSW add loop has to poll the merge
+     * interrupt callback (faiss patch 0011); without it the aborted merge builds the whole graph and never throws.
+     */
+    @SneakyThrows
+    public void testBuildAndWrite_whenBinaryQuantizedAndMergeAborted_thenAbortsBuild() {
+        final int dimension = 1024;
+        // Enough vectors for the native build to reach its interrupt poll period several times
+        final int numVectors = 4000;
+        final List<float[]> vectors = new ArrayList<>(numVectors);
+        final Random random = new Random(42);
+        for (int i = 0; i < numVectors; i++) {
+            final float[] vector = new float[dimension];
+            for (int j = 0; j < dimension; j++) {
+                vector[j] = random.nextFloat() * 2 - 1;
+            }
+            vectors.add(vector);
+        }
+        final TestVectorValues.PreDefinedFloatVectorValues floatVectorValues = new TestVectorValues.PreDefinedFloatVectorValues(vectors);
+        final KNNVectorValues<?> knnVectorValues = KNNVectorValuesFactory.getVectorValues(VectorDataType.FLOAT, floatVectorValues);
+
+        // 1-bit (32x) quantization state, thresholds at zero
+        final QuantizationState quantizationState = new OneBitScalarQuantizationState(
+            ScalarQuantizationParams.builder().sqType(ScalarQuantizationType.ONE_BIT).build(),
+            new float[dimension]
+        );
+
+        // Same parameters NativeIndexWriter produces for a faiss on_disk 32x HNSW field
+        final Map<String, Object> methodParameters = new HashMap<>();
+        methodParameters.put(KNNConstants.METHOD_PARAMETER_M, 16);
+        methodParameters.put(KNNConstants.METHOD_PARAMETER_EF_CONSTRUCTION, 512);
+        final Map<String, Object> indexParameters = new HashMap<>();
+        indexParameters.put(KNNConstants.INDEX_DESCRIPTION_PARAMETER, "BHNSW16");
+        indexParameters.put(KNNConstants.SPACE_TYPE, SpaceType.HAMMING.getValue());
+        indexParameters.put(KNNConstants.VECTOR_DATA_TYPE_FIELD, VectorDataType.BINARY.getValue());
+        indexParameters.put(KNNConstants.PARAMETERS, methodParameters);
+        indexParameters.put(KNNConstants.INDEX_THREAD_QTY, 1);
+
+        try (
+            Directory directory = newDirectory();
+            IndexOutput indexOutput = directory.createOutput("_0_test_field.faiss", IOContext.DEFAULT);
+            MockedStatic<MergeAbortChecker> mergeAbortChecker = Mockito.mockStatic(MergeAbortChecker.class)
+        ) {
+            mergeAbortChecker.when(MergeAbortChecker::isMergeAborted).thenReturn(true);
+
+            final BuildIndexParams buildIndexParams = BuildIndexParams.builder()
+                .field("test_field")
+                .knnEngine(KNNEngine.FAISS)
+                .indexOutputWithBuffer(new IndexOutputWithBuffer(indexOutput))
+                .vectorDataType(VectorDataType.BINARY)
+                .indexParameters(indexParameters)
+                .quantizationState(quantizationState)
+                .knnVectorValuesSupplier(() -> knnVectorValues)
+                .totalLiveDocs(numVectors)
+                .build();
+
+            expectThrows(
+                IndexBuildAbortedException.class,
+                () -> MemOptimizedNativeIndexBuildStrategy.getInstance().buildAndWriteIndex(buildIndexParams)
+            );
+            mergeAbortChecker.verify(MergeAbortChecker::isMergeAborted, Mockito.atLeastOnce());
         }
     }
 }
