@@ -1,0 +1,76 @@
+From cc80cfa75c07953aae0a21b47ee3a4fe39cb09cb Mon Sep 17 00:00:00 2001
+From: Naveen Tatikonda <navtat@amazon.com>
+Date: Sat, 26 Dec 2026 18:53:19 -0800
+Subject: [PATCH] Poll InterruptCallback in IndexBinaryHNSW add loop so binary
+ HNSW builds can be aborted
+
+---
+ faiss/IndexBinaryHNSW.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/faiss/IndexBinaryHNSW.cpp b/faiss/IndexBinaryHNSW.cpp
+index c5d221e4..4536e350 100644
+--- a/faiss/IndexBinaryHNSW.cpp
++++ b/faiss/IndexBinaryHNSW.cpp
+@@ -96,6 +96,9 @@ void hnsw_add_vertices(
+         }
+     }
+ 
++    idx_t check_period = InterruptCallback::get_period_hint(
++            max_level * index_hnsw.d * hnsw.efConstruction);
++
+     { // perform add
+         RandomGenerator rng2(789);
+ 
+@@ -115,6 +118,8 @@ void hnsw_add_vertices(
+                 std::swap(order[j], order[j + rng2.rand_int(i1 - j)]);
+             }
+ 
++            bool interrupt = false;
++
+ #pragma omp parallel
+             {
+                 VisitedTable vt(ntotal);
+@@ -123,6 +128,7 @@ void hnsw_add_vertices(
+                         index_hnsw.get_distance_computer());
+                 int prev_display =
+                         verbose && omp_get_thread_num() == 0 ? 0 : -1;
++                size_t counter = 0;
+ 
+ #pragma omp for schedule(dynamic)
+                 for (int i = i0; i < i1; i++) {
+@@ -130,6 +136,12 @@ void hnsw_add_vertices(
+                     dis->set_query(
+                             (float*)(x + (pt_id - n0) * index_hnsw.code_size));
+ 
++                    // cannot break out of an omp for; skip the remaining
++                    // points once an interrupt was observed
++                    if (interrupt) {
++                        continue;
++                    }
++
+                     hnsw.add_with_locks(
+                             *dis,
+                             pt_level,
+@@ -143,8 +155,18 @@ void hnsw_add_vertices(
+                         printf("  %d / %d\r", i - i0, i1 - i0);
+                         fflush(stdout);
+                     }
++
++                    counter++;
++                    if (counter % check_period == 0) {
++                        if (InterruptCallback::is_interrupted()) {
++                            interrupt = true;
++                        }
++                    }
+                 }
+             }
++            if (interrupt) {
++                FAISS_THROW_MSG("computation interrupted");
++            }
+             i1 = i0;
+         }
+         if (index_hnsw.init_level0) {
+-- 
+2.56.1
+
