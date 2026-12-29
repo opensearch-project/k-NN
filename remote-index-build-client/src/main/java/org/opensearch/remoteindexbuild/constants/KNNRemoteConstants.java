@@ -22,6 +22,7 @@ public class KNNRemoteConstants {
     public static final String METHOD_PARAMETER_EF_SEARCH = "ef_search";
     public static final String METHOD_PARAMETER_EF_CONSTRUCTION = "ef_construction";
     public static final String METHOD_PARAMETER_M = "m";
+    public static final String METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER = "project_link_to_base_layer";
     public static final String METHOD_PARAMETER_ENCODER = "encoder";
     public static final String INDEX_PARAMETERS = "index_parameters";
     public static final String DOC_COUNT = "doc_count";

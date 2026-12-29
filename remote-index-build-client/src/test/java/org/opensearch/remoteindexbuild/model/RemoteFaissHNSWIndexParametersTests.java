@@ -26,6 +26,7 @@ import static org.opensearch.remoteindexbuild.TestConstants.L2_SPACE_TYPE;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_EF_CONSTRUCTION;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_EF_SEARCH;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_M;
+import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER;
 import static org.opensearch.remoteindexbuild.constants.KNNRemoteConstants.METHOD_PARAMETER_SPACE_TYPE;
 
 @SuppressWarnings("unchecked")
@@ -38,6 +39,7 @@ public class RemoteFaissHNSWIndexParametersTests extends OpenSearchTestCase {
                 .m(16)
                 .efConstruction(88)
                 .efSearch(99)
+                .projectLinkToBaseLayer(true)
                 .build()
         );
 
@@ -60,6 +62,7 @@ public class RemoteFaissHNSWIndexParametersTests extends OpenSearchTestCase {
             Assert.assertEquals(16, algorithmParams.get(METHOD_PARAMETER_M));
             Assert.assertEquals(88, algorithmParams.get(METHOD_PARAMETER_EF_CONSTRUCTION));
             Assert.assertEquals(99, algorithmParams.get(METHOD_PARAMETER_EF_SEARCH));
+            Assert.assertEquals(true, algorithmParams.get(METHOD_PARAMETER_PROJECT_LINK_TO_BASE_LAYER));
         }
 
         Mockito.verify(params).addAlgorithmParameters(ArgumentMatchers.any(XContentBuilder.class));

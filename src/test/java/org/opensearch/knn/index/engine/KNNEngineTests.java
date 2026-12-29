@@ -7,9 +7,11 @@ package org.opensearch.knn.index.engine;
 
 import lombok.SneakyThrows;
 import org.opensearch.Version;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.knn.KNNTestCase;
+import org.opensearch.knn.index.KNNSettings;
 import org.opensearch.knn.index.SpaceType;
 import org.opensearch.knn.index.VectorDataType;
 import org.opensearch.knn.index.engine.faiss.Faiss;
@@ -176,6 +178,19 @@ public class KNNEngineTests extends KNNTestCase {
         assertEquals(94, hnswParams.getEfConstruction());
         assertEquals(89, hnswParams.getEfSearch());
         assertEquals(14, hnswParams.getM());
+        assertTrue(hnswParams.isProjectLinkToBaseLayer());
+    }
+
+    @SneakyThrows
+    public void testCreateRemoteIndexingParameters_whenProjectLinkToBaseLayerDisabled_thenFalse() {
+        clusterService.getClusterSettings()
+            .applySettings(Settings.builder().put(KNNSettings.KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER, false).build());
+        FaissHNSWMethod method = new FaissHNSWMethod();
+        RemoteIndexParameters result = method.createRemoteIndexingParameters(
+            createMockKnnLibraryIndexingContextParamsFP32().getLibraryParameters()
+        );
+
+        assertFalse(((RemoteFaissHNSWIndexParameters) result).isProjectLinkToBaseLayer());
     }
 
     @SneakyThrows

@@ -33,6 +33,7 @@ import org.opensearch.knn.index.store.IndexOutputWithBuffer;
 import org.opensearch.knn.index.vectorvalues.KNNVectorValuesFactory;
 import org.opensearch.knn.plugin.stats.KNNRemoteIndexBuildValue;
 import org.opensearch.remoteindexbuild.model.RemoteBuildRequest;
+import org.opensearch.remoteindexbuild.model.RemoteFaissHNSWIndexParameters;
 import org.opensearch.repositories.RepositoriesService;
 import org.opensearch.repositories.RepositoryMissingException;
 import org.opensearch.repositories.blobstore.BlobStoreRepository;
@@ -60,6 +61,7 @@ import static org.opensearch.knn.common.KNNConstants.SQ_BITS;
 import static org.opensearch.knn.common.KNNConstants.VECTOR_DATA_TYPE_FIELD;
 import static org.opensearch.knn.index.KNNSettings.KNN_INDEX_REMOTE_VECTOR_BUILD_SETTING;
 import static org.opensearch.knn.index.KNNSettings.KNN_INDEX_REMOTE_VECTOR_BUILD_SIZE_MIN_SETTING;
+import static org.opensearch.knn.index.KNNSettings.KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING;
 import static org.opensearch.knn.index.KNNSettings.KNN_REMOTE_VECTOR_BUILD_SIZE_MAX_SETTING;
 import static org.opensearch.knn.index.KNNSettings.KNN_REMOTE_VECTOR_REPOSITORY_SETTING;
 import static org.opensearch.knn.index.SpaceType.INNER_PRODUCT;
@@ -409,6 +411,28 @@ public class RemoteIndexBuildStrategyTests extends RemoteIndexBuildTests {
         assertEquals(3, request.getDocCount());
         assertEquals(2, request.getDimension());
         assertFalse(request.isSkipStoredVectors());
+        assertTrue(((RemoteFaissHNSWIndexParameters) request.getIndexParameters()).isProjectLinkToBaseLayer());
+    }
+
+    public void testBuildRequest_whenProjectLinkToBaseLayerDisabled_thenSendsFalse() throws IOException {
+        when(clusterService.getClusterSettings().get(KNN_REMOTE_BUILD_PROJECT_LINK_TO_BASE_LAYER_SETTING)).thenReturn(false);
+        ResolvedIndexSpec resolvedSpec = ResolvedIndexSpec.builder()
+            .engine(KNNEngine.FAISS)
+            .methodName("hnsw")
+            .encoderType(Encoder.EncoderType.SQ)
+            .compressionLevel(CompressionLevel.NOT_CONFIGURED)
+            .vectorDataType(VectorDataType.FLOAT)
+            .dimension(2)
+            .build();
+        RemoteBuildRequest request = RemoteIndexBuildStrategy.buildRemoteBuildRequest(
+            createTestIndexSettings(),
+            buildIndexParams,
+            createTestRepositoryMetadata(),
+            MOCK_FULL_PATH,
+            getMockParameterMap(),
+            resolvedSpec
+        );
+        assertFalse(((RemoteFaissHNSWIndexParameters) request.getIndexParameters()).isProjectLinkToBaseLayer());
     }
 
     public void testBuildRequestSQOneBit() throws IOException {
