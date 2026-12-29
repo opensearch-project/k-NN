@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "platform_defs.h"
+#include "simd/similarity_function/simd_prefetch.h"
 
 // MinGW GCC cannot keep 32/64-byte AVX values on the 16-byte aligned Win64 stack, so Windows uses the scalar kernels,
 // like the SQ indexing kernels in sq/faiss_sq_flat.h.
@@ -158,51 +159,8 @@ namespace knn_jni::simd::similarity_function {
         }
     }
 
-    // Prefetches `count` whole records (codes and corrections), line-major: the first cache line of every record, then
-    // the second, and so on, so each record's first lines arrive first and the memory system works on many records at
-    // once. Records need not start on a line boundary, so the line holding each record's last byte is prefetched too.
-#if defined(KNN_SQ_SEARCH_X86)
-    // One software prefetch: Locality 3 = prefetcht0 (into L1), else prefetcht1 (into L2). _mm_prefetch, not
-    // __builtin_prefetch: GCC 13 at -O2/-O3 deletes the prefetch-only loops below when built on the generic builtin, but
-    // not on _mm_prefetch, which GCC implements with __builtin_ia32_prefetch.
-    template <int Locality>
-    static inline void sqSearchPrefetch(const uint8_t* address) {
-        _mm_prefetch(reinterpret_cast<const char*>(address), Locality == 3 ? _MM_HINT_T0 : _MM_HINT_T1);
-    }
-
-    template <int Locality>
-    static inline void sqSearchPrefetchLines(const uint8_t* const* vectors, const int32_t count,
-                                             const int32_t recordBytes) {
-        for (int32_t offset = 0; offset < recordBytes; offset += 64) {
-            for (int32_t k = 0; k < count; ++k) {
-                sqSearchPrefetch<Locality>(vectors[k] + offset);
-            }
-        }
-        for (int32_t k = 0; k < count; ++k) {
-            sqSearchPrefetch<Locality>(vectors[k] + recordBytes - 1);
-        }
-    }
-#endif
-
-    // Records of one bulk-loop chunk prefetched into L1 at most; larger chunks go to L2, where they fit without evicting
-    // each other (measured: 768-d 4-bit chunks of ~8 KB score fastest from L1, 1536-d chunks of ~16 KB from L2).
-    constexpr int32_t kSqSearchPrefetchL1Bytes = 12 * 1024;
-
     // Records per chunk of the bulk loop.
     constexpr int32_t kSqSearchBulkChunk = 64;
-
-#if defined(KNN_SQ_SEARCH_X86)
-    // Prefetches `count` records into L1 if they fit in kSqSearchPrefetchL1Bytes, else L2.
-    template <typename Format>
-    static inline void sqSearchPrefetchChunk(const Format& format, const uint8_t* const* records, const int32_t count) {
-        const int32_t recordBytes = format.recordBytes();
-        if (static_cast<int64_t>(count) * recordBytes <= kSqSearchPrefetchL1Bytes) {
-            sqSearchPrefetchLines<3>(records, count, recordBytes);
-        } else {
-            sqSearchPrefetchLines<2>(records, count, recordBytes);
-        }
-    }
-#endif
 
     // Called once per chunk before scoring it, when Format::prefetchRecords. Prefetches the first chunk, then the next
     // chunk while this one is scored. Next-chunk addresses come from Format::prefetchAddress (nullptr skipped), which
@@ -216,7 +174,7 @@ namespace knn_jni::simd::similarity_function {
             return;
         }
         if (base == 0) {
-            sqSearchPrefetchChunk(format, vectors, count);
+            simdPrefetchRecords(vectors, count, format.recordBytes());
         }
         const int32_t next = base + count;
         if (next < numVectors) {
@@ -229,7 +187,7 @@ namespace knn_jni::simd::similarity_function {
                     records[found++] = record;
                 }
             }
-            sqSearchPrefetchChunk(format, records, found);
+            simdPrefetchRecords(records, found, format.recordBytes());
         }
 #else
         (void) format;

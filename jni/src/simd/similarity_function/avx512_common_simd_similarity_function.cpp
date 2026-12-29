@@ -31,6 +31,7 @@
 #include "simd_similarity_function_common.cpp"
 #include "faiss_score_to_lucene_transform.cpp"
 #include "simd/similarity_function/sq_format.h"
+#include "simd/similarity_function/simd_prefetch.h"
 #include "simd/similarity_function/sq_search_multibit_kernels.h"
 #include "simd/similarity_function/fp16_format.h"
 #include "simd/similarity_function/bf16_format.h"
@@ -38,6 +39,7 @@
 using knn_jni::simd::similarity_function::LuceneSqFormat;
 using knn_jni::simd::similarity_function::is_sq_format;
 using knn_jni::simd::similarity_function::scoreLuceneSqMultiBit;
+using knn_jni::simd::similarity_function::simdPrefetchLines;
 using knn_jni::simd::similarity_function::sqSearchKernel;
 using knn_jni::simd::similarity_function::LuceneFp16Format;
 using knn_jni::simd::similarity_function::is_fp16_format;
@@ -116,7 +118,8 @@ struct AVX512SPRFP16MaxIP final : BaseSimilarityFunction<BulkScoreTransformFunc,
     // Scores `internalVectorIds[0..numVectors)` into `scores`. Format (fp16_format.h) locates each vector's FP16
     // values; Epilogue turns the raw inner products into scores in place. Both are compile-time parameters.
     // Vectors are processed in chunks of up to kMaxChunk: the chunk's pointers are gathered in bulk and its full
-    // payload is prefetched into L1 up front, separating memory traffic from the FMA loop.
+    // payload is prefetched into L1 up front, separating memory traffic from the FMA loop. Always T0: the SQ
+    // L1/L2 cutoff cost 2.4% QPS on cohere-10m FP16 HNSW (16 clients).
     template <typename Format, typename Epilogue>
     static FORCE_INLINE void scoreInBulk(const Format& format,
                                          const Epilogue& epilogue,
@@ -134,11 +137,7 @@ struct AVX512SPRFP16MaxIP final : BaseSimilarityFunction<BulkScoreTransformFunc,
             const int32_t chunk = std::min(numVectors - base, kMaxChunk);
             uint8_t* ptrs[kMaxChunk];
             format.getVectorPointersInBulk(ptrs, &internalVectorIds[base], chunk);
-            for (int32_t off = 0; off < dataBytes; off += 64) {
-                for (int32_t v = 0; v < chunk; ++v) {
-                    _mm_prefetch((const char*) ptrs[v] + off, _MM_HINT_T0);
-                }
-            }
+            simdPrefetchLines<3>(ptrs, chunk, dataBytes);
             scoreBatch(queryPtr, dim, ptrs, scores + base, chunk);
             base += chunk;
         }
@@ -246,11 +245,7 @@ struct AVX512SPRFP16L2 final : BaseSimilarityFunction<BulkScoreTransformFunc, Sc
             const int32_t chunk = std::min(numVectors - base, kMaxChunk);
             uint8_t* ptrs[kMaxChunk];
             format.getVectorPointersInBulk(ptrs, &internalVectorIds[base], chunk);
-            for (int32_t off = 0; off < dataBytes; off += 64) {
-                for (int32_t v = 0; v < chunk; ++v) {
-                    _mm_prefetch((const char*) ptrs[v] + off, _MM_HINT_T0);
-                }
-            }
+            simdPrefetchLines<3>(ptrs, chunk, dataBytes);
             scoreBatch(queryPtr, dim, ptrs, scores + base, chunk);
             base += chunk;
         }
