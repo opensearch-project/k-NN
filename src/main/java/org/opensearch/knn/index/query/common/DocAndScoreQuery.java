@@ -14,7 +14,6 @@ import org.apache.lucene.search.QueryVisitor;
 import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.Weight;
-import org.opensearch.knn.index.query.KNNScorer;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -199,8 +198,8 @@ final class DocAndScoreQuery extends Query {
             return false;
         }
         return contextIdentity == ((DocAndScoreQuery) obj).contextIdentity
-                && Arrays.equals(docs, ((DocAndScoreQuery) obj).docs)
-                && Arrays.equals(scores, ((DocAndScoreQuery) obj).scores);
+            && Arrays.equals(docs, ((DocAndScoreQuery) obj).docs)
+            && Arrays.equals(scores, ((DocAndScoreQuery) obj).scores);
     }
 
     @Override
