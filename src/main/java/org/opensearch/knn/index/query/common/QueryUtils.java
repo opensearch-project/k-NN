@@ -5,9 +5,11 @@
 
 package org.opensearch.knn.index.query.common;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.Explanation;
 import org.apache.lucene.search.FilteredDocIdSetIterator;
@@ -105,12 +107,40 @@ public class QueryUtils {
             );
             final FieldInfo fieldInfo = FieldInfoExtractor.getFieldInfo(context.reader(), field);
             if (fieldInfo != null) {
-                final SpaceType spaceType = FieldInfoExtractor.getSpaceType(ModelDao.OpenSearchKNNModelDao.getInstance(), fieldInfo);
-                leafLevelExplanation.append(", spaceType = ").append(spaceType.getValue());
+                final SpaceType spaceType = getSpaceTypeForExplain(fieldInfo);
+                if (spaceType != null) {
+                    leafLevelExplanation.append(", spaceType = ").append(spaceType.getValue());
+                }
             }
             details.add(Explanation.match(score, leafLevelExplanation.toString()));
             return Explanation.match(score, "the type of knn search executed was " + searchType, details);
         };
+    }
+
+    private SpaceType getSpaceTypeForExplain(final FieldInfo fieldInfo) {
+        if (StringUtils.isNotEmpty(fieldInfo.getAttribute(KNNConstants.SPACE_TYPE))
+            || StringUtils.isNotEmpty(fieldInfo.getAttribute(KNNConstants.MODEL_ID))) {
+            return FieldInfoExtractor.getSpaceType(ModelDao.OpenSearchKNNModelDao.getInstance(), fieldInfo);
+        }
+        // In 2.19, LuceneFieldMapper does not write SPACE_TYPE to FieldInfo attributes; infer from VectorSimilarityFunction.
+        if (fieldInfo.getVectorDimension() > 0 && fieldInfo.getVectorSimilarityFunction() != null) {
+            return spaceTypeFromSimilarityFunction(fieldInfo.getVectorSimilarityFunction());
+        }
+        return null;
+    }
+
+    private SpaceType spaceTypeFromSimilarityFunction(final VectorSimilarityFunction similarityFunction) {
+        switch (similarityFunction) {
+            case EUCLIDEAN:
+                return SpaceType.L2;
+            case COSINE:
+                return SpaceType.COSINESIMIL;
+            case MAXIMUM_INNER_PRODUCT:
+            case DOT_PRODUCT:
+                return SpaceType.INNER_PRODUCT;
+            default:
+                return null;
+        }
     }
 
     private int[] findSegmentStarts(final IndexReader reader, final int[] docs) {

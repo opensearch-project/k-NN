@@ -120,6 +120,7 @@ public class KNNWeightTests extends KNNWeightTestCase {
         assertEquals(0, knnWeight.exactSearch(leafReaderContext, mock(ExactSearcher.ExactSearcherContext.class)).size());
         assertFalse(knnWeight.explain(leafReaderContext, 0).isMatch());
     }
+
     @SneakyThrows
     public void testQueryResultScoreNmslib() {
         for (SpaceType space : List.of(SpaceType.L2, SpaceType.L1, SpaceType.COSINESIMIL, SpaceType.INNER_PRODUCT, SpaceType.LINF)) {

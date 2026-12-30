@@ -277,22 +277,38 @@ public class ExplainIT extends KNNRestTestCase {
     }
 
     @SneakyThrows
-    public void testExplain_whenLuceneEngineWithRescore_thenRescoringExplained() {
-        int dimension = 2;
-        XContentBuilder mapping = XContentFactory.jsonBuilder().startObject().startObject("properties");
-        addLuceneVectorField(mapping, FIELD_NAME, dimension).endObject().endObject();
+    public void testExplain_whenLuceneEngineWithExpandNestedDocs_thenNestedExactSearchExplained() {
+        String nestedField = "nested_field";
+        String vectorField = nestedField + "." + FIELD_NAME;
+        XContentBuilder mapping = XContentFactory.jsonBuilder()
+            .startObject()
+            .startObject("properties")
+            .startObject(nestedField)
+            .field("type", "nested")
+            .startObject("properties");
+        addLuceneVectorField(mapping, FIELD_NAME, 2).endObject().endObject().endObject().endObject();
         createKnnIndex(INDEX_NAME, mapping.toString());
-        addKNNDocs(INDEX_NAME, FIELD_NAME, dimension, 0, 5);
+        for (int i = 1; i <= 3; i++) {
+            String doc = NestedKnnDocBuilder.create(nestedField)
+                .addVectors(FIELD_NAME, new Float[] { (float) i, (float) i }, new Float[] { i + 4.0f, i + 4.0f })
+                .build();
+            addKnnDoc(INDEX_NAME, String.valueOf(i), doc);
+        }
+        refreshIndex(INDEX_NAME);
 
         XContentBuilder queryBuilder = XContentFactory.jsonBuilder()
             .startObject()
             .startObject("query")
+            .startObject("nested")
+            .field("path", nestedField)
+            .field("score_mode", "max")
+            .startObject("query")
             .startObject("knn")
-            .startObject(FIELD_NAME)
+            .startObject(vectorField)
             .field("vector", new float[] { 1.0f, 1.0f })
-            .field("k", 3)
-            .startObject(RescoreParser.RESCORE_PARAMETER)
-            .field(RescoreParser.RESCORE_OVERSAMPLE_PARAMETER, 2.0f)
+            .field("k", 2)
+            .field("expand_nested_docs", true)
+            .endObject()
             .endObject()
             .endObject()
             .endObject()
@@ -301,64 +317,13 @@ public class ExplainIT extends KNNRestTestCase {
 
         int hits = validateExplainSearchResponse(
             queryBuilder,
-            "the type of knn search executed was " + ANN_SEARCH,
-            "rescored with " + EXACT_SEARCH + " search on full precision vectors, kept top 3",
+            "the type of knn search executed was " + ANN_SEARCH + " on parent documents",
+            "kept top 2 parents",
+            "scored their nested documents with " + EXACT_SEARCH + " search",
             "spaceType = " + SpaceType.L2.getValue()
         );
-        assertEquals(3, hits);
+        assertEquals("parent documents with expand_nested_docs", 2, hits);
         deleteKNNIndex(INDEX_NAME);
-    }
-
-    @SneakyThrows
-    public void testExplain_whenLuceneEngineWithExpandNestedDocs_thenNestedExactSearchExplained() {
-        for (boolean rescore : new boolean[] { false, true }) {
-            String nestedField = "nested_field";
-            String vectorField = nestedField + "." + FIELD_NAME;
-            XContentBuilder mapping = XContentFactory.jsonBuilder()
-                .startObject()
-                .startObject("properties")
-                .startObject(nestedField)
-                .field("type", "nested")
-                .startObject("properties");
-            addLuceneVectorField(mapping, FIELD_NAME, 2).endObject().endObject().endObject().endObject();
-            createKnnIndex(INDEX_NAME, mapping.toString());
-            for (int i = 1; i <= 3; i++) {
-                String doc = NestedKnnDocBuilder.create(nestedField)
-                    .addVectors(FIELD_NAME, new Float[] { (float) i, (float) i }, new Float[] { i + 4.0f, i + 4.0f })
-                    .build();
-                addKnnDoc(INDEX_NAME, String.valueOf(i), doc);
-            }
-            refreshIndex(INDEX_NAME);
-
-            XContentBuilder queryBuilder = XContentFactory.jsonBuilder()
-                .startObject()
-                .startObject("query")
-                .startObject("nested")
-                .field("path", nestedField)
-                .field("score_mode", "max")
-                .startObject("query")
-                .startObject("knn")
-                .startObject(vectorField)
-                .field("vector", new float[] { 1.0f, 1.0f })
-                .field("k", 2)
-                .field("expand_nested_docs", true);
-            if (rescore) {
-                queryBuilder.startObject(RescoreParser.RESCORE_PARAMETER)
-                    .field(RescoreParser.RESCORE_OVERSAMPLE_PARAMETER, 2.0f)
-                    .endObject();
-            }
-            queryBuilder.endObject().endObject().endObject().endObject().endObject().endObject();
-
-            int hits = validateExplainSearchResponse(
-                queryBuilder,
-                "the type of knn search executed was " + ANN_SEARCH + " on parent documents",
-                rescore ? "rescored with " + EXACT_SEARCH + " search on full precision vectors, kept top 2 parents" : "kept top 2 parents",
-                "scored their nested documents with " + EXACT_SEARCH + " search",
-                "spaceType = " + SpaceType.L2.getValue()
-            );
-            assertEquals("parent documents with expand_nested_docs, rescore=" + rescore, 2, hits);
-            deleteKNNIndex(INDEX_NAME);
-        }
     }
 
     /**

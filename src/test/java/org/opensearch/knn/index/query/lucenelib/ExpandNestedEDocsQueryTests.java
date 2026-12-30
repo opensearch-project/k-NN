@@ -116,7 +116,11 @@ public class ExpandNestedEDocsQueryTests extends TestCase {
         verify(queryUtils).getAllSiblings(leafReaderContext1, perLeafResults.get(0).keySet(), parentFilter, queryFilterBits);
         verify(queryUtils).getAllSiblings(leafReaderContext2, perLeafResults.get(1).keySet(), parentFilter, queryFilterBits);
         ArgumentCaptor<TopDocs> topDocsCaptor = ArgumentCaptor.forClass(TopDocs.class);
-        verify(queryUtils).createDocAndScoreQuery(eq(indexReader), topDocsCaptor.capture(), ArgumentMatchers.<QueryUtils.ScoreExplainer>any());
+        verify(queryUtils).createDocAndScoreQuery(
+            eq(indexReader),
+            topDocsCaptor.capture(),
+            ArgumentMatchers.<QueryUtils.ScoreExplainer>any()
+        );
         TopDocs capturedTopDocs = topDocsCaptor.getValue();
         assertEquals(topK.totalHits, capturedTopDocs.totalHits);
         for (int i = 0; i < topK.scoreDocs.length; i++) {
