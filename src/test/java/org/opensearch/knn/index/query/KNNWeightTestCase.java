@@ -163,7 +163,7 @@ public class KNNWeightTestCase extends KNNTestCase {
             100,
             isCompoundFile,
             false,
-            KNNCodecVersion.CURRENT_DEFAULT,
+            KNNCodecVersion.current().getDefaultCodecDelegate(),
             Map.of(),
             new byte[StringHelper.ID_LENGTH],
             Map.of(),

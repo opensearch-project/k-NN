@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -230,7 +231,7 @@ public class QueryUtilsTests extends TestCase {
         assertTrue(explanation.isMatch());
         assertEquals(0.7f, explanation.getValue().floatValue());
         assertEquals("the type of knn search executed was Approximate-NN", explanation.getDescription());
-        List<String> details = Arrays.stream(explanation.getDetails()).map(Explanation::getDescription).toList();
+        List<String> details = Arrays.stream(explanation.getDetails()).map(Explanation::getDescription).collect(Collectors.toList());
         assertEquals(
             List.of(
                 "step one",

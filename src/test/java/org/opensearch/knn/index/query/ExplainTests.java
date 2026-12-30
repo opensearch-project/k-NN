@@ -118,7 +118,7 @@ public class ExplainTests extends KNNWeightTestCase {
             final BinaryDocValues binaryDocValues = mock(BinaryDocValues.class);
             when(reader.getBinaryDocValues(FIELD_NAME)).thenReturn(binaryDocValues);
             when(binaryDocValues.advance(0)).thenReturn(0);
-            BytesRef vectorByteRef = new BytesRef(KNNVectorAsCollectionOfFloatsSerializer.INSTANCE.floatToByteArray(floatVector));
+            BytesRef vectorByteRef = new BytesRef(new KNNVectorAsCollectionOfFloatsSerializer().floatToByteArray(floatVector));
             when(binaryDocValues.binaryValue()).thenReturn(vectorByteRef);
         }
 

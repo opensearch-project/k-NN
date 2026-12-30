@@ -65,9 +65,7 @@ public class ExpandNestedDocsQuery extends Query {
         final QueryUtils.ScoreExplainer explainer = queryUtils.exactSearchExplainer(
             internalNestedKnnVectorQuery.getField(),
             KNNConstants.ANN_SEARCH + " on parent documents",
-            isRescoreEnabled()
-                ? "rescored with " + KNNConstants.EXACT_SEARCH + " search on full precision vectors, kept top " + k + " parents"
-                : "kept top " + k + " parents",
+            "kept top " + k + " parents",
             "scored their nested documents with " + KNNConstants.EXACT_SEARCH + " search"
         );
         return queryUtils.createDocAndScoreQuery(reader, topK, explainer).createWeight(searcher, scoreMode, boost);
