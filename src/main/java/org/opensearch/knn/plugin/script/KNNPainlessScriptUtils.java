@@ -78,7 +78,7 @@ public class KNNPainlessScriptUtils {
 
         SpaceType space = SpaceType.getSpace(spaceType);
         if (space != SpaceType.INNER_PRODUCT && space != SpaceType.COSINESIMIL && space != SpaceType.L2) {
-            throw new IllegalArgumentException("Space type " + spaceType + " is not supported for late interaction scoring");
+            throw unsupportedSpaceType(space);
         }
         final boolean isL2 = space == SpaceType.L2;
 
@@ -126,8 +126,11 @@ public class KNNPainlessScriptUtils {
                     case COSINESIMIL:
                         best = Math.max(best, VectorUtil.cosine(qVec, dVec));
                         break;
-                    default:
+                    case INNER_PRODUCT:
                         best = Math.max(best, VectorUtil.dotProduct(qVec, dVec));
+                        break;
+                    default:
+                        throw unsupportedSpaceType(space);
                 }
             }
 
@@ -157,9 +160,15 @@ public class KNNPainlessScriptUtils {
                 return (float) (numQueryVectors / (1 + mean));
             case COSINESIMIL:
                 return (float) (numQueryVectors * (1 + mean) / 2);
+            case INNER_PRODUCT:
+                return numQueryVectors * VectorUtil.scaleMaxInnerProductScore((float) mean);
             default:
-                return (float) (numQueryVectors * (mean < 0 ? 1 / (1 - mean) : mean + 1));
+                throw unsupportedSpaceType(space);
         }
+    }
+
+    private static IllegalArgumentException unsupportedSpaceType(final SpaceType space) {
+        return new IllegalArgumentException("Space type " + space.getValue() + " is not supported for late interaction scoring");
     }
 
     private static void validateInputs(
