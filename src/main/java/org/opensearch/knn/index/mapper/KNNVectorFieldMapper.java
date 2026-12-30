@@ -269,10 +269,13 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
                 );
             }
 
-            // return FlatVectorFieldMapper only for indices that are created on or after 2.17.0, for others, use either LuceneFieldMapper
-            // or
-            // MethodFieldMapper to maintain backwards compatibility
-            if (originalParameters.getResolvedKnnMethodContext() == null && indexCreatedVersion.onOrAfter(Version.V_2_17_0)) {
+            // Build a FlatVectorFieldMapper only when the mapping resolved to no ANN method. Indices created on or
+            // after 2.17.0 take this path; pre-2.17.0 indices keep using LuceneFieldMapper or MethodFieldMapper to
+            // maintain backwards compatibility, except for legacy non-float fields of non-k-NN indices, which never had
+            // a working legacy method path and are routed to the flat path by the type parser (see issue #3643).
+            // Pre-2.17.0 fields that set a method always resolve to one, so they don't reach this branch.
+            if (originalParameters.getResolvedKnnMethodContext() == null
+                && (indexCreatedVersion.onOrAfter(Version.V_2_17_0) || vectorDataType.getValue() != VectorDataType.FLOAT)) {
                 return FlatVectorFieldMapper.createFieldMapper(
                     buildFullName(context),
                     name,
@@ -398,8 +401,11 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
                 );
             }
 
-            // Check for flat configuration and validate only if index is created after 2.17
-            if (isKNNDisabled(parserContext.getSettings()) && parserContext.indexVersionCreated().onOrAfter(Version.V_2_17_0)) {
+            final boolean isKNNDisabled = isKNNDisabled(parserContext.getSettings());
+
+            // A non-k-NN index (index.knn=false/unset) stores vectors only as doc values, with no ANN structure, so
+            // it maps to the flat path. Validate and route it there.
+            if (isKNNDisabled && isFlatMapping(builder, parserContext.indexVersionCreated())) {
                 validateFromFlat(builder);
             } else if (builder.modelId.get() != null) {
                 validateFromModel(builder);
@@ -563,6 +569,22 @@ public abstract class KNNVectorFieldMapper extends ParametrizedFieldMapper {
         private boolean isKNNDisabled(Settings settings) {
             boolean isSettingPresent = KNNSettings.IS_KNN_INDEX_SETTING.exists(settings);
             return !isSettingPresent || !KNNSettings.IS_KNN_INDEX_SETTING.get(settings);
+        }
+
+        /**
+         * Whether a field of a non-k-NN index (index.knn=false/unset) takes the flat path.
+         *
+         * <p>From 2.17.0, non-k-NN indices can't set a method or model, so every field is flat. Before 2.17.0, a
+         * method or model_id was accepted on non-k-NN indices, and those fields must keep their existing path (see
+         * #2315). Only legacy fields (no method, model, mode or compression) with a non-float data type are routed to
+         * the flat path: the legacy default method (NMSLIB hnsw) only supports float, and these fields were only ever
+         * stored as doc values (see #3643).
+         */
+        private boolean isFlatMapping(KNNVectorFieldMapper.Builder builder, Version indexVersionCreated) {
+            if (indexVersionCreated.onOrAfter(Version.V_2_17_0)) {
+                return true;
+            }
+            return builder.originalParameters.isLegacyMapping() && builder.vectorDataType.getValue() != VectorDataType.FLOAT;
         }
 
         private void setSpaceType(final KNNMethodContext knnMethodContext, final SpaceType spaceType) {

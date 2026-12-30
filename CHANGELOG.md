@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Features
 ### Enhancements
 ### Bug Fixes
+* Load pre-2.17 non-k-NN indices with a non-float `knn_vector` field and no method by routing them to the flat (doc-values only) mapper instead of the legacy NMSLIB hnsw path [#3643](https://github.com/opensearch-project/k-NN/issues/3643)
 * Align field visibility across k-NN search paths ([#3659](https://github.com/opensearch-project/k-NN/pull/3659)).
 * Fix the put mapping issue for already created index with flat mapper [#2542](https://github.com/opensearch-project/k-NN/pull/2542)
 * [BUGFIX] Avoid opening of graph file if graph is already loaded in memory [#2719](https://github.com/opensearch-project/k-NN/pull/2719)
