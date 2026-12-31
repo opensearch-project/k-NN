@@ -6,6 +6,7 @@
 package org.opensearch.knn.integ.grpc;
 
 import com.google.protobuf.ByteString;
+import org.junit.BeforeClass;
 import org.opensearch.core.xcontent.MediaType;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
@@ -41,6 +42,15 @@ import static io.grpc.internal.GrpcUtil.NOOP_PROXY_DETECTOR;
  * the {@code aux.transport.transport-grpc.port} cluster setting.
  */
 public abstract class KNNGrpcIntegTestCase extends KNNRestTestCase {
+
+    /**
+     * Skips on a cluster with the Security plugin, which rejects the plaintext channel these tests open because
+     * it carries no credentials.
+     */
+    @BeforeClass
+    public static void skipWithSecurity() {
+        assumeFalse("gRPC tests send no credentials, which the Security plugin rejects", Boolean.parseBoolean(System.getProperty("https")));
+    }
 
     protected int grpcPort() {
         return Integer.parseInt(System.getProperty("tests.grpc.port", "9400"));
