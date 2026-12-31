@@ -12,7 +12,7 @@ import org.opensearch.knn.KNNTestCase;
  * Lucene computes: {@code max(0.9, 1 - 1 / (dimension + 1))}. A lower value clips more of the vector components and costs
  * recall for 7-bit scalar quantization.
  */
-public class Lucene99ScalarQuantizedVectorsWriterTests extends KNNTestCase {
+public class TestLucene99ScalarQuantizedVectorsWriterTests extends KNNTestCase {
 
     public void testCalculateDefaultConfidenceInterval_whenDimensionIsLarge_thenMatchesLucene() {
         assertEquals(1f - 1f / 769, Lucene99ScalarQuantizedVectorsWriter.calculateDefaultConfidenceInterval(768), 1e-6f);
