@@ -9,6 +9,7 @@ import org.apache.lucene.index.VectorSimilarityFunction;
 import org.opensearch.test.OpenSearchTestCase;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -343,6 +344,38 @@ public class KNNPainlessScriptUtilsTests extends OpenSearchTestCase {
             KNNPainlessScriptUtils.lateInteractionScore(List.of(vector(1, 0), vector(0, 1)), "my_vector", twoTokenDoc, "innerproduct"),
             1e-5f
         );
+    }
+
+    /**
+     * A null or empty query vector is rejected, also when it follows a valid one.
+     */
+    public void testLateInteractionScore_whenQueryVectorNullOrEmpty_thenThrowsException() {
+        Map<String, Object> doc = Map.of("my_vector", List.of(vector(1, 0)));
+
+        for (List<Number> invalid : Arrays.asList(null, List.<Number>of())) {
+            List<List<Number>> queryVectors = Arrays.asList(vector(1, 0), invalid);
+            expectThrows(
+                IllegalArgumentException.class,
+                () -> KNNPainlessScriptUtils.lateInteractionScore(queryVectors, "my_vector", doc, "innerproduct")
+            );
+        }
+    }
+
+    /**
+     * Null and empty document vectors are skipped. A document with no other vectors scores 0.
+     */
+    public void testLateInteractionScore_whenDocVectorsNullOrEmpty_thenSkipsThem() {
+        List<List<Number>> queryVectors = List.of(vector(1, 0), vector(0, 1));
+        Map<String, Object> validOnly = Map.of("my_vector", List.of(vector(0.6, 0.8)));
+        Map<String, Object> mixed = Map.of("my_vector", Arrays.asList(null, vector(0.6, 0.8), List.of()));
+        Map<String, Object> invalidOnly = Map.of("my_vector", Arrays.asList(null, List.of()));
+
+        for (String spaceType : List.of("l2", "cosinesimil", "innerproduct")) {
+            float expected = KNNPainlessScriptUtils.lateInteractionScore(queryVectors, "my_vector", validOnly, spaceType);
+            assertTrue(expected > 0);
+            assertEquals(expected, KNNPainlessScriptUtils.lateInteractionScore(queryVectors, "my_vector", mixed, spaceType), 0f);
+            assertEquals(0f, KNNPainlessScriptUtils.lateInteractionScore(queryVectors, "my_vector", invalidOnly, spaceType), 0f);
+        }
     }
 
     private static List<Number> vector(double... values) {

@@ -154,14 +154,14 @@ public class KNNPainlessScriptUtils {
      * innerproduct when no per-token maximum is negative, and for every space when there is one query token.
      */
     private static float toScore(final SpaceType space, final double rawSum, final int numQueryVectors) {
-        final double mean = rawSum / numQueryVectors;
+        final float mean = (float) (rawSum / numQueryVectors);
         switch (space) {
             case L2:
-                return (float) (numQueryVectors / (1 + mean));
+                return numQueryVectors * VectorUtil.normalizeDistanceToUnitInterval(mean);
             case COSINESIMIL:
-                return (float) (numQueryVectors * (1 + mean) / 2);
+                return numQueryVectors * VectorUtil.normalizeToUnitInterval(mean);
             case INNER_PRODUCT:
-                return numQueryVectors * VectorUtil.scaleMaxInnerProductScore((float) mean);
+                return numQueryVectors * VectorUtil.scaleMaxInnerProductScore(mean);
             default:
                 throw unsupportedSpaceType(space);
         }
