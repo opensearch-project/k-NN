@@ -20,6 +20,7 @@ import org.apache.lucene.search.join.BitSetProducer;
 import org.apache.lucene.util.Bits;
 import org.junit.Before;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.opensearch.knn.index.query.ResultUtil;
 import org.opensearch.knn.index.query.common.QueryUtils;
 
@@ -100,7 +101,9 @@ public class ExpandNestedEDocsQueryTests extends TestCase {
         when(queryUtils.doSearch(indexSearcher, leafReaderContexts, queryWeight)).thenReturn(perLeafResults);
         when(queryUtils.createBits(any(), any())).thenReturn(queryFilterBits);
         when(queryUtils.getAllSiblings(any(), any(), any(), any())).thenReturn(allSiblings);
-        when(queryUtils.createDocAndScoreQuery(eq(indexReader), any())).thenReturn(finalQuery);
+        when(queryUtils.createDocAndScoreQuery(eq(indexReader), any(), ArgumentMatchers.<QueryUtils.ScoreExplainer>any())).thenReturn(
+            finalQuery
+        );
 
         // Run
         ExpandNestedDocsQuery query = new ExpandNestedDocsQuery(internalQuery, queryUtils);
@@ -113,7 +116,11 @@ public class ExpandNestedEDocsQueryTests extends TestCase {
         verify(queryUtils).getAllSiblings(leafReaderContext1, perLeafResults.get(0).keySet(), parentFilter, queryFilterBits);
         verify(queryUtils).getAllSiblings(leafReaderContext2, perLeafResults.get(1).keySet(), parentFilter, queryFilterBits);
         ArgumentCaptor<TopDocs> topDocsCaptor = ArgumentCaptor.forClass(TopDocs.class);
-        verify(queryUtils).createDocAndScoreQuery(eq(indexReader), topDocsCaptor.capture());
+        verify(queryUtils).createDocAndScoreQuery(
+            eq(indexReader),
+            topDocsCaptor.capture(),
+            ArgumentMatchers.<QueryUtils.ScoreExplainer>any()
+        );
         TopDocs capturedTopDocs = topDocsCaptor.getValue();
         assertEquals(topK.totalHits, capturedTopDocs.totalHits);
         for (int i = 0; i < topK.scoreDocs.length; i++) {
