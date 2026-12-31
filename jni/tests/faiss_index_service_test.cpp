@@ -11,6 +11,9 @@
 
 
 #include "faiss_index_service.h"
+#include "faiss/IndexBinaryHNSW.h"
+#include "faiss/impl/AuxIndexStructures.h"
+#include "faiss/impl/FaissException.h"
 #include "mocks/faiss_methods_mock.h"
 #include "mocks/faiss_index_mock.h"
 #include "test_util.h"
@@ -115,6 +118,59 @@ TEST(CreateBinaryIndexTest, BasicAssertions) {
     long indexAddress = indexService.initIndex(&mockJNIUtil, jniEnv, metricType, indexDescription, dim, numIds, threadCount, parametersMap);
     indexService.insertToIndex(dim, numIds, threadCount, (int64_t) &vectors, ids, indexAddress);
     indexService.writeIndex(&fileIOWriter, indexAddress, false);
+}
+
+namespace {
+// Stands in for OpenSearchMergeInterruptCallback once Lucene has aborted the merge.
+struct AlwaysInterrupt : faiss::InterruptCallback {
+    bool want_interrupt() override { return true; }
+};
+
+std::vector<uint8_t> randomBinaryVectors(faiss::idx_t numVectors, int dim) {
+    std::vector<uint8_t> vectors;
+    vectors.reserve(numVectors * dim / 8);
+    for (int64_t i = 0; i < numVectors * dim / 8; ++i) {
+        vectors.push_back(test_util::RandomInt(0, 255));
+    }
+    return vectors;
+}
+}
+
+// Regression test for https://github.com/opensearch-project/k-NN/issues/3767 (faiss patch 0011).
+// IndexBinaryHNSW::add has to poll faiss::InterruptCallback like IndexHNSW::add does, so that an
+// aborted merge stops a binary (BQ / 1-, 2-, 4-bit SQ) graph build instead of running it to completion.
+TEST(FaissBinaryHnswInterruptTest, BuildStopsWhenInterruptCallbackFires) {
+    faiss::idx_t numVectors = 10000;
+    int dim = 1024;
+    std::vector<uint8_t> vectors = randomBinaryVectors(numVectors, dim);
+
+    faiss::IndexBinaryHNSW index(dim, 16);
+    // Same order of magnitude as a production on_disk build; also drives the interrupt poll period.
+    index.hnsw.efConstruction = 512;
+
+    faiss::InterruptCallback::instance.reset(new AlwaysInterrupt());
+    try {
+        index.add(numVectors, vectors.data());
+        faiss::InterruptCallback::clear_instance();
+        FAIL() << "binary HNSW build ignored the interrupt callback and ran to completion";
+    } catch (const faiss::FaissException& e) {
+        faiss::InterruptCallback::clear_instance();
+        EXPECT_THAT(std::string(e.what()), ::testing::HasSubstr("computation interrupted"));
+    }
+}
+
+// Without an interrupt the same build must still complete.
+TEST(FaissBinaryHnswInterruptTest, BuildCompletesWithoutInterrupt) {
+    faiss::idx_t numVectors = 2000;
+    int dim = 1024;
+    std::vector<uint8_t> vectors = randomBinaryVectors(numVectors, dim);
+
+    faiss::IndexBinaryHNSW index(dim, 16);
+    index.hnsw.efConstruction = 512;
+    faiss::InterruptCallback::clear_instance();
+    index.add(numVectors, vectors.data());
+    EXPECT_EQ(index.ntotal, numVectors);
+    EXPECT_EQ(index.hnsw.levels.size(), numVectors);
 }
 
 TEST(CreateByteIndexTest, BasicAssertions) {

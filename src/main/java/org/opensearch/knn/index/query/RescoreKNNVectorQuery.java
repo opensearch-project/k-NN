@@ -30,6 +30,7 @@ import org.opensearch.search.profile.query.QueryProfiler;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Callable;
@@ -186,7 +187,7 @@ public class RescoreKNNVectorQuery extends Query {
         }
         RescoreKNNVectorQuery other = (RescoreKNNVectorQuery) obj;
         return Objects.equals(innerQuery, other.innerQuery)
-            && Objects.equals(queryVector, other.queryVector)
+            && Arrays.equals(queryVector, other.queryVector)
             && Objects.equals(field, other.field)
             && k == other.k
             && shardId == other.shardId;
@@ -194,6 +195,6 @@ public class RescoreKNNVectorQuery extends Query {
 
     @Override
     public int hashCode() {
-        return Objects.hash(innerQuery, queryVector, field, k, shardId);
+        return Objects.hash(innerQuery, Arrays.hashCode(queryVector), field, k, shardId);
     }
 }

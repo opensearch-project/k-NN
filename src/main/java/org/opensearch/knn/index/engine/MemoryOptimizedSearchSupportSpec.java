@@ -22,7 +22,7 @@ public class MemoryOptimizedSearchSupportSpec {
     /**
      * Determines whether a memory optimized searching should be applied during search.
      * Note that even when `memory_optimized_search` is not enabled, it will enable memory optimized searching for `on_disk` mode
-     * with 1x compression.
+     * with 1x compression, and for eligible fields of a warm index created on or after the minimum supported version.
      *
      * @param fieldType Field type
      * @param indexName Name of the index
@@ -52,6 +52,12 @@ public class MemoryOptimizedSearchSupportSpec {
                     );
                 }
 
+                return true;
+            }
+
+            if (KNNSettings.isWarmIndex(indexName)
+                && fieldType.getIndexCreatedVersion() != null
+                && fieldType.getIndexCreatedVersion().onOrAfter(MIN_VERSION_SUPPORTS_MEM_OPT_SEARCH)) {
                 return true;
             }
 

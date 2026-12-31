@@ -42,6 +42,8 @@ import org.opensearch.knn.index.codec.scorer.PrefetchableFlatVectorScorer;
 import org.opensearch.knn.index.codec.scorer.PrefetchableScorerTestUtils;
 import org.opensearch.knn.index.codec.util.UnitTestCodec;
 
+import java.io.IOException;
+
 /**
  * Component test for {@link KNN1040HalfFloatFlatVectorsFormat}: index a few FP16 float vector documents through a
  * segment written with this format, read the segment back, and validate the scorer wiring, end-to-end search scores
@@ -51,6 +53,7 @@ import org.opensearch.knn.index.codec.util.UnitTestCodec;
 public class KNN1040HalfFloatFlatVectorsFormatComponentTests extends KNNTestCase {
 
     private static final String FIELD_NAME = "fp16_vector";
+    private static final String ID_FIELD = "id";
     private static final int DIMENSION = 8;
     private static final int NUM_DOCS = 10;
 
@@ -111,7 +114,10 @@ public class KNN1040HalfFloatFlatVectorsFormatComponentTests extends KNNTestCase
 
                 float previousScore = Float.MAX_VALUE;
                 for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
-                    final float expected = VectorSimilarityFunction.EUCLIDEAN.compare(query, roundTripFp16(vectors[scoreDoc.doc]));
+                    final float expected = VectorSimilarityFunction.EUCLIDEAN.compare(
+                        query,
+                        roundTripFp16(vectors[storedId(searcher, scoreDoc.doc)])
+                    );
                     assertEquals("score mismatch for doc " + scoreDoc.doc, expected, scoreDoc.score, 1e-3f);
                     assertTrue("scores must be in descending order", scoreDoc.score <= previousScore);
                     previousScore = scoreDoc.score;
@@ -135,7 +141,10 @@ public class KNN1040HalfFloatFlatVectorsFormatComponentTests extends KNNTestCase
 
                 float previousScore = Float.MAX_VALUE;
                 for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
-                    final float expected = VectorSimilarityFunction.COSINE.compare(query, roundTripFp16(vectors[scoreDoc.doc]));
+                    final float expected = VectorSimilarityFunction.COSINE.compare(
+                        query,
+                        roundTripFp16(vectors[storedId(searcher, scoreDoc.doc)])
+                    );
                     assertEquals("score mismatch for doc " + scoreDoc.doc, expected, scoreDoc.score, 1e-3f);
                     assertTrue("scores must be in descending order", scoreDoc.score <= previousScore);
                     previousScore = scoreDoc.score;
@@ -279,6 +288,7 @@ public class KNN1040HalfFloatFlatVectorsFormatComponentTests extends KNNTestCase
         try (IndexWriter writer = new IndexWriter(dir, iwc)) {
             for (int i = 0; i < NUM_DOCS; i++) {
                 final Document doc = new Document();
+                doc.add(new StoredField(ID_FIELD, i));
                 doc.add(new KnnFloatVectorField(FIELD_NAME, vectors[i], similarity));
                 writer.addDocument(doc);
             }
@@ -286,6 +296,12 @@ public class KNN1040HalfFloatFlatVectorsFormatComponentTests extends KNNTestCase
             writer.commit();
         }
         return vectors;
+    }
+
+    // The randomized merge policy may reorder documents on forceMerge, so a hit's Lucene doc id can't index into
+    // the vectors array. Resolve the hit's insertion position through the stored id instead.
+    private static int storedId(final IndexSearcher searcher, final int docId) throws IOException {
+        return searcher.storedFields().document(docId).getField(ID_FIELD).numericValue().intValue();
     }
 
     private float[][] generateVectors(int count) {

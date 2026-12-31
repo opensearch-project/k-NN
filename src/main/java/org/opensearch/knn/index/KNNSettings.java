@@ -32,6 +32,7 @@ import org.opensearch.knn.index.engine.MemoryOptimizedSearchSupportSpec;
 import org.opensearch.knn.common.featureflags.KNNFeatureFlags;
 import org.opensearch.knn.index.memory.NativeMemoryCacheManager;
 import org.opensearch.knn.index.memory.NativeMemoryCacheManagerDto;
+import org.opensearch.knn.index.store.DirectIOReadProfile;
 import org.opensearch.knn.index.util.IndexHyperParametersUtil;
 import org.opensearch.knn.quantization.models.quantizationState.QuantizationStateCacheManager;
 import org.opensearch.monitor.jvm.JvmInfo;
@@ -137,6 +138,14 @@ public class KNNSettings {
     // Read the flat vector data of a faiss field with O_DIRECT instead of through the page cache.
     public static final String INDEX_KNN_DIRECT_IO_RESCORE_ENABLED = "index.knn.direct_io.rescore.enabled";
     public static final boolean INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE = false;
+    /** The key of the static node setting that picks how a Direct I/O input groups a batch of vector reads. */
+    public static final String KNN_DIRECT_IO_RESCORE_READ_PROFILE = "knn.direct_io.rescore.read_profile";
+    /** The read profile a node uses when its settings name none. */
+    public static final DirectIOReadProfile KNN_DIRECT_IO_RESCORE_READ_PROFILE_DEFAULT_VALUE = DirectIOReadProfile.OPS;
+
+    // Kill switch for the system-generated knn_default_excludes search processor, which strips knn_vector fields from _source.
+    public static final String KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED = "knn.search.exclude_vectors_from_source.enabled";
+    public static final boolean KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE = true;
 
     /**
      * Default setting values
@@ -201,6 +210,37 @@ public class KNNSettings {
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED,
         INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_DEFAULT_VALUE,
         IndexScope,
+        Dynamic
+    );
+
+    /**
+     * How a Direct I/O input turns a batch of vector reads into device reads: ops for fewer reads, bytes for fewer
+     * bytes.
+     */
+    public static final Setting<DirectIOReadProfile> KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING = new Setting<>(
+        KNN_DIRECT_IO_RESCORE_READ_PROFILE,
+        KNN_DIRECT_IO_RESCORE_READ_PROFILE_DEFAULT_VALUE.getValue(),
+        value -> {
+            for (DirectIOReadProfile profile : DirectIOReadProfile.values()) {
+                if (profile.getValue().equals(value)) {
+                    return profile;
+                }
+            }
+            throw new IllegalArgumentException(KNN_DIRECT_IO_RESCORE_READ_PROFILE + " must be ops or bytes, got [" + value + "]");
+        },
+        NodeScope
+    );
+
+    /**
+     * Cluster-level kill switch for the system-generated {@link org.opensearch.knn.search.processor.KNNSourceExcludesProcessor},
+     * which excludes {@code knn_vector} fields from {@code _source} in search responses. Defaults to {@code true}.
+     * Set to {@code false} to return vectors in {@code _source} cluster-wide without changing queries.
+     * Dynamic: the value is read on every search request, so a change applies to the next search.
+     */
+    public static final Setting<Boolean> KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING = Setting.boolSetting(
+        KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED,
+        KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_DEFAULT_VALUE,
+        NodeScope,
         Dynamic
     );
 
@@ -694,6 +734,10 @@ public class KNNSettings {
             return KNN_FAISS_AVX2_DISABLED_SETTING;
         }
 
+        if (KNN_DIRECT_IO_RESCORE_READ_PROFILE.equals(key)) {
+            return KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING;
+        }
+
         if (KNN_FAISS_AVX512_DISABLED.equals(key)) {
             return KNN_FAISS_AVX512_DISABLED_SETTING;
         }
@@ -792,6 +836,8 @@ public class KNNSettings {
             QUANTIZATION_STATE_CACHE_EXPIRY_TIME_MINUTES_SETTING,
             KNN_DISK_VECTOR_SHARD_LEVEL_RESCORING_DISABLED_SETTING,
             INDEX_KNN_DIRECT_IO_RESCORE_ENABLED_SETTING,
+            KNN_DIRECT_IO_RESCORE_READ_PROFILE_SETTING,
+            KNN_EXCLUDE_VECTORS_FROM_SOURCE_ENABLED_SETTING,
             KNN_DERIVED_SOURCE_ENABLED_SETTING,
             MEMORY_OPTIMIZED_KNN_SEARCH_MODE_SETTING,
             // Index level remote vector build settings
@@ -984,6 +1030,25 @@ public class KNNSettings {
     }
 
     /**
+     * Returns the node's Direct I/O read profile, or the default when the settings cannot be read.
+     * @return {@link DirectIOReadProfile#OPS} or {@link DirectIOReadProfile#BYTES}
+     */
+    public static DirectIOReadProfile getDirectIORescoreReadProfile() {
+        try {
+            return KNNSettings.state().getSettingValue(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE);
+        } catch (Exception e) {
+            // As in isFaissAVX2Disabled, a unit test whose cluster settings are not set still gets the default.
+            log.error(
+                "Unable to get setting value {} from cluster settings. Using default value as {}",
+                KNN_DIRECT_IO_RESCORE_READ_PROFILE,
+                KNN_DIRECT_IO_RESCORE_READ_PROFILE_DEFAULT_VALUE.getValue(),
+                e
+            );
+            return KNN_DIRECT_IO_RESCORE_READ_PROFILE_DEFAULT_VALUE;
+        }
+    }
+
+    /**
      * check this index enabled/disabled derived source
      * @param settings Settings
      */
@@ -1110,6 +1175,17 @@ public class KNNSettings {
      */
     public static boolean isMemoryOptimizedKnnSearchModeEnabled(@NonNull final String indexName) {
         return getIndexSettings(indexName).getAsBoolean(MEMORY_OPTIMIZED_KNN_SEARCH_MODE, DEFAULT_MEMORY_OPTIMIZED_KNN_SEARCH_MODE);
+    }
+
+    /**
+     * Return whether the given index is a warm index, from its {@code index.warm} setting.
+     * The value comes from the index metadata, so during a tier move it reports the target tier before the shards have moved.
+     *
+     * @param indexName The name of the index.
+     * @return True if the index is a warm index, otherwise False.
+     */
+    public static boolean isWarmIndex(@NonNull final String indexName) {
+        return getIndexSettings(indexName).getAsBoolean(IndexModule.IS_WARM_INDEX_SETTING.getKey(), false);
     }
 
     public static Settings getIndexSettings(@NonNull final String indexName) {

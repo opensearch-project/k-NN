@@ -20,6 +20,9 @@ import org.apache.lucene.util.IOFunction;
 import org.mockito.Mockito;
 import org.opensearch.Version;
 import org.opensearch.cluster.metadata.IndexMetadata;
+import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.ClusterSettings;
+import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.IndexSettings;
@@ -38,6 +41,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
@@ -221,6 +225,16 @@ public final class DirectIOTestUtils {
             .put(KNNSettings.INDEX_KNN_DIRECT_IO_RESCORE_ENABLED, enabled)
             .build();
         return IndexMetadata.builder("target-index").settings(settings).numberOfShards(1).numberOfReplicas(0).build();
+    }
+
+    // Gives KNNSettings a cluster service whose node settings hold this read profile, as KNNTestCase gives it one with
+    // empty node settings. The profile is a node setting, so a test sets it here before it opens a file.
+    public static void setReadProfile(final ClusterService clusterService, final DirectIOReadProfile profile) {
+        final Set<Setting<?>> registered = new HashSet<>(ClusterSettings.BUILT_IN_CLUSTER_SETTINGS);
+        KNNSettings.state().getSettings().stream().filter(Setting::hasNodeScope).forEach(registered::add);
+        final Settings nodeSettings = Settings.builder().put(KNNSettings.KNN_DIRECT_IO_RESCORE_READ_PROFILE, profile.getValue()).build();
+        Mockito.when(clusterService.getClusterSettings()).thenReturn(new ClusterSettings(nodeSettings, registered));
+        KNNSettings.state().setClusterService(clusterService);
     }
 
     // Decided once per test JVM in the two steps of Lucene's TestDirectIODirectory.checkSupported: the production open

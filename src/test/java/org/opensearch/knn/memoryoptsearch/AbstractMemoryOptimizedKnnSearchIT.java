@@ -228,8 +228,12 @@ public abstract class AbstractMemoryOptimizedKnnSearchIT extends KNNRestTestCase
         final IndexingType indexingType,
         final boolean isRadial
     ) {
-        doKnnSearchTest(spaceType, schema, indexingType, isRadial, true, true);
-        doKnnSearchTest(spaceType, schema, indexingType, isRadial, true, false);
+        doKnnSearchTest(spaceType, schema, indexingType, isRadial, isMemoryOptimizedSearchSettingEnabled(), true);
+        doKnnSearchTest(spaceType, schema, indexingType, isRadial, isMemoryOptimizedSearchSettingEnabled(), false);
+    }
+
+    protected boolean isMemoryOptimizedSearchSettingEnabled() {
+        return true;
     }
 
     @SneakyThrows
